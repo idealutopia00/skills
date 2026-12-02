@@ -2,9 +2,9 @@
 status: accepted
 ---
 
-# Use Cua Driver temporary offscreen virtual display with local Apple Vision OCR
+# Use Cua Driver offscreen virtual display with local Apple Vision OCR
 
-We drive the **iPhone Mirroring Session** through the local `cua-driver` daemon (using a temporary `agent_display` repositioned to an unobtrusive outer monitor corner, background `launch_app`, disabled session cursor overlay, SkyLight per-pid pixel/wheel input, and clipboard management) paired with a local macOS Apple Vision OCR helper, rather than running a step-by-step multimodal LLM Computer Use loop.
+We drive the **iPhone Mirroring Session** through the local `cua-driver` daemon (reusing a persistent offscreen `agent_display` managed by `scripts/offscreen_display.py` when running, or creating a temporary one repositioned to an unobtrusive outer monitor corner, paired with background `launch_app`, disabled session cursor overlay, SkyLight per-pid pixel/wheel input, and clipboard management) plus a local macOS Apple Vision OCR helper, rather than running a step-by-step multimodal LLM Computer Use loop.
 
 ## Considered Options
 
@@ -17,7 +17,7 @@ We drive the **iPhone Mirroring Session** through the local `cua-driver` daemon 
 ## Consequences
 
 - The happy path spends **0 LLM vision tokens**, runs at local script speed, and keeps Ant Fortune financial data off all physical monitors.
-- Each run incurs brief macOS display-topology flashes when the temporary virtual display is created and removed; no persistent virtual display remains afterward.
+- When `scripts/offscreen_display.py start` is running, each `ant-fortune-get` query reuses the existing virtual display directly with **0 monitor flicker and 0 fullscreen Space jumps** (a lightweight 45s read-only heartbeat keeps the named `cua-driver` session alive). When the persistent helper is stopped, `ant-fortune-get` falls back cleanly to creating and removing a temporary virtual display per run.
 - Immediately after `agent_display(action="create")`, session-scoped CoreGraphics `CGConfigureDisplayOrigin` restores all physical monitors to their pre-run coordinates and places the virtual display at a non-overlapping outer corner (touching only a 16px corner) so mouse transitions between physical displays are never disrupted.
 - During teardown, `iPhone Mirroring` is gracefully quit **before** the virtual display is removed so the window never bounces back onto a physical display.
 - **Empirical macOS `ScreenContinuity` workarounds**:

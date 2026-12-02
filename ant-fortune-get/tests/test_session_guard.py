@@ -22,11 +22,13 @@ class FakeCuaDriver:
         screen_recording: bool = True,
         initial_clipboard: str = "user-secret-note",
         virtual_display_ok: bool = True,
+        existing_displays: list[dict[str, Any]] | None = None,
     ) -> None:
         self.accessibility = accessibility
         self.screen_recording = screen_recording
         self.clipboard_text = initial_clipboard
         self.virtual_display_ok = virtual_display_ok
+        self.existing_displays = list(existing_displays or [])
         self.quit_gracefully = False
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
@@ -41,6 +43,8 @@ class FakeCuaDriver:
         if tool == "start_session":
             return {"active": True, "session": args.get("session", "")}
         if tool == "agent_display":
+            if args["action"] == "list":
+                return {"displays": list(self.existing_displays)}
             if args["action"] == "create":
                 if not self.virtual_display_ok:
                     raise RuntimeError("virtual display unsupported")
@@ -321,3 +325,34 @@ def test_compute_virtual_display_corner_falls_back_when_right_of_main_occupied()
     cx, cy = compute_virtual_display_corner(displays, 1440, 1440)
     assert cx == 3648
     assert not any(_rects_overlap(cx, cy, 1440, 1440, d.x, d.y, d.width, d.height) for d in displays)
+
+
+def test_session_guard_reuses_persistent_virtual_display_without_creating_or_removing() -> None:
+    from cua_client import ImplicitSessionGuard
+
+    driver = FakeCuaDriver(
+        existing_displays=[
+            {
+                "display_id": 42,
+                "x": 1728.0,
+                "y": 1101.0,
+                "width": 1440.0,
+                "height": 1440.0,
+            }
+        ]
+    )
+    guard = ImplicitSessionGuard(
+        driver=driver,
+        ocr_fn=lambda p: OcrResult(388, 853, []),
+        use_virtual_display=True,
+        reposition_virtual_display=False,
+    )
+    with guard:
+        pass
+
+    display_actions = [args["action"] for name, args in driver.calls if name == "agent_display"]
+    assert display_actions == ["list"]
+    assert any(
+        name == "set_window_frame" and args.get("x") == 1848.0 and args.get("y") == 1161.0
+        for name, args in driver.calls
+    )

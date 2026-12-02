@@ -37,11 +37,21 @@ python3 scripts/ant_fortune_get.py --query "列出我所有持仓明细" --forma
 
 Run `python3 scripts/ant_fortune_get.py --help` for optional flags (`--out`, `--timeout`, `--keep-session`, `--no-virtual-display`, `--debug-trace`).
 
+### Optional zero-flicker persistent offscreen display
+
+To eliminate per-run macOS display reconfiguration (0 monitor flicker, 0 fullscreen Space jumps), start the bundled lightweight persistent virtual display helper once; `ant_fortune_get.py` automatically detects and reuses it without creating or removing displays per query:
+
+```bash
+python3 scripts/offscreen_display.py start
+python3 scripts/offscreen_display.py status
+python3 scripts/offscreen_display.py stop
+```
+
 ## Guardrails
 
 - **Strict scope — Ma Xiaocai home chat only**: Obtain data exclusively by conversing with **Ma Xiaocai** (蚂小财) from the **Ant Fortune** home screen. Never navigate into other Ant Fortune tabs/sections (基金/股票/自选/社区/我的/交易页) to scrape, browse, or act, even during troubleshooting.
 - **Strictly read-only**: Only informational queries (assets, holdings, returns, historical/today's buy & sell records) are permitted. Both query validation and live screen checks abort immediately with `read_only_blocked` if transactional execution intent or any buy/sell/redeem/payment screen is detected.
-- **Implicit offscreen execution**: By default the script isolates `iPhone Mirroring` on a temporary Cua Driver virtual display placed at an unobtrusive outer corner of the user's monitor layout, quits `iPhone Mirroring` before removing the virtual display, and restores the clipboard. Keep the user's active window untouched; never run `open -a "iPhone Mirroring"` or pass `--no-virtual-display` unless the user explicitly approves.
+- **Implicit offscreen execution**: By default the script reuses the persistent offscreen virtual display when running (or creates a temporary one placed at an unobtrusive outer corner of the user's monitor layout), quits `iPhone Mirroring` before any display teardown, and restores the clipboard. Keep the user's active window untouched; never run `open -a "iPhone Mirroring"` or pass `--no-virtual-display` unless the user explicitly approves.
 - **Privacy**: Return the **Data Snapshot** directly in your response. Persist to disk with `--out` only when the user asks to save it.
 
 ## Handle structured errors
