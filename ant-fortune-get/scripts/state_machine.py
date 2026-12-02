@@ -306,15 +306,15 @@ class AntFortuneStateMachine:
         )
 
     def _find_bottom_tab(self, ocr: OcrResult) -> OcrItem | None:
-        return next(
-            (
-                item
-                for item in ocr.items
-                if item.cy > self._session.height * 0.86
-                and any(lbl in item.text for lbl in ("基金", "股票", "自选", "社区", "我的"))
-            ),
-            None,
-        )
+        candidates = [
+            item
+            for item in ocr.items
+            if item.cy > self._session.height * 0.90
+            and any(lbl in item.text for lbl in ("基金", "股票", "自选", "社区", "我的"))
+        ]
+        if not candidates:
+            return None
+        return max(candidates, key=lambda item: item.cy)
 
     def _close_ma_xiaocai_chat(self, ocr: OcrResult) -> tuple[ScreenState, OcrResult]:
         ma_title = ocr.find_first("蚂小财")
@@ -366,15 +366,16 @@ class AntFortuneStateMachine:
                 tab_item = self._find_bottom_tab(ocr) or tab_item
 
             if tab_item is not None:
-                pill_y = tab_item.cy - self._session.height * 0.088
+                pill_y = tab_item.cy - self._session.height * 0.082
                 pill_text = next(
                     (
                         item
                         for item in ocr.items
-                        if (tab_item.cy - self._session.height * 0.125)
+                        if (tab_item.cy - self._session.height * 0.105)
                         < item.cy
                         < (tab_item.cy - self._session.height * 0.05)
                         and item.cx < self._session.width * 0.72
+                        and not any(bad in item.text for bad in ("帮我盯", "帮我町", "限免"))
                     ),
                     None,
                 )
@@ -382,7 +383,7 @@ class AntFortuneStateMachine:
                 target_y = pill_text.cy if pill_text is not None else pill_y
             else:
                 target_x = self._session.width * 0.35
-                target_y = self._session.height * 0.87
+                target_y = self._session.height * 0.865
 
             self._trace(f"clicking Ant Fortune home prompt pill at ({target_x:.1f}, {target_y:.1f})")
             self._session.click(target_x, target_y)
@@ -404,7 +405,7 @@ class AntFortuneStateMachine:
         )
 
     def _find_chat_input_draft(self, ocr: OcrResult) -> OcrItem | None:
-        """Locate any existing non-placeholder draft text sitting inside the bottom chat input box."""
+        """Locate the bottom-most non-placeholder draft line inside the chat input box."""
         chips = ocr.find_first("AI 陪我选", "AI陪我选", "帮我盯", "持仓分析")
         disclaimer = ocr.find_first("部分内容由AI生成", "不构成投资建议")
         low_y = chips.cy + self._session.height * 0.025 if chips is not None else self._session.height * 0.87
@@ -413,12 +414,16 @@ class AntFortuneStateMachine:
             if disclaimer is not None
             else self._session.height * 0.945
         )
-        for item in ocr.items:
-            if low_y < item.cy < high_y:
-                txt = item.text.strip()
-                if txt and not any(ph in txt for ph in ("输入", "按住", "说话")):
-                    return item
-        return None
+        matches = [
+            item
+            for item in ocr.items
+            if low_y < item.cy < high_y
+            and item.text.strip()
+            and not any(ph in item.text for ph in ("输入", "按住", "说话"))
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda item: item.cy)
 
     def _submit_query(self, query: QuerySpec, ocr: OcrResult) -> None:
         ascii_prompt = query.input_ascii or to_ascii_input(query.prompt)
