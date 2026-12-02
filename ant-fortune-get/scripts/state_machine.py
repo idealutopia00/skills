@@ -324,9 +324,17 @@ class AntFortuneStateMachine:
         self._sleep(0.8)
         return self._observe()
 
+    def _settle_fresh_chat(self, ocr: OcrResult) -> OcrResult:
+        """Wait for Ma Xiaocai's entry animation to finish so the input bar rests at its stable position."""
+        if "输入文字" in ocr.full_text() and "输入或按住说话" not in ocr.full_text():
+            self._trace("waiting for Ma Xiaocai entry animation to settle")
+            self._sleep(0.9)
+            _, ocr = self._observe()
+        return ocr
+
     def _open_fresh_ma_xiaocai(self, state: ScreenState, ocr: OcrResult) -> OcrResult:
         if state == ScreenState.MA_XIAOCAI_FRESH:
-            return ocr
+            return self._settle_fresh_chat(ocr)
 
         if state == ScreenState.ANT_FORTUNE_SUBPAGE:
             for attempt in range(3):
@@ -393,7 +401,7 @@ class AntFortuneStateMachine:
                 if self._dismiss_known_modals(ocr):
                     continue
                 if state == ScreenState.MA_XIAOCAI_FRESH:
-                    return ocr
+                    return self._settle_fresh_chat(ocr)
                 if state == ScreenState.MA_XIAOCAI_CHAT:
                     # Avoid stale conversation history contaminating the new reply
                     state, ocr = self._close_ma_xiaocai_chat(ocr)
