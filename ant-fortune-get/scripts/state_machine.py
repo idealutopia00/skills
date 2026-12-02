@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sys
 import time
 import uuid
@@ -11,7 +10,7 @@ from typing import Callable, Sequence
 from cua_client import MirrorSession
 from models import ExtractionMethod, QueryResult, QuerySpec, SkillError
 from pinyin_convert import to_ascii_input
-from vision_ocr import OcrResult
+from vision_ocr import OcrItem, OcrResult
 
 
 class ScreenState(Enum):
@@ -167,12 +166,14 @@ class AntFortuneStateMachine:
         poll_interval_s: float = 0.7,
         debug_trace: bool = False,
         sleep_fn: Callable[[float], None] = time.sleep,
+        clock_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self._session = session
         self._reply_timeout_s = reply_timeout_s
         self._poll_interval_s = poll_interval_s
         self._debug_trace = debug_trace
         self._sleep = sleep_fn
+        self._clock = clock_fn
 
     def _trace(self, message: str) -> None:
         if self._debug_trace:
@@ -192,7 +193,7 @@ class AntFortuneStateMachine:
 
     def _wait_ready_screen(self) -> tuple[ScreenState, OcrResult]:
         """Stage 1 preflight: verify iPhone Mirroring can actually reach the iPhone before acting."""
-        deadline = time.monotonic() + 15.0
+        deadline = self._clock() + 15.0
         while True:
             state, ocr = self._observe()
             self._trace(f"connectivity_probe screen={state.value} items={len(ocr.items)}")
@@ -210,7 +211,7 @@ class AntFortuneStateMachine:
                 )
             if state != ScreenState.CONNECTING:
                 return state, ocr
-            if time.monotonic() >= deadline:
+            if self._clock() >= deadline:
                 raise SkillError(
                     "phone_unreachable",
                     "Timed out waiting for iPhone Mirroring to connect to your iPhone.",
@@ -230,50 +231,9 @@ class AntFortuneStateMachine:
             "Could not invoke Spotlight menu in iPhone Mirroring.",
         )
 
-    def _type_keys_script(
-        self,
-        ascii_text: str,
-        *,
-        click_before: tuple[float, float] | None = None,
-        click_after: tuple[float, float] | None = None,
-        clear_backspaces: int = 0,
-        press_return: bool = False,
-    ) -> None:
-        keys = ["backspace"] * clear_backspaces + [
-            "space" if ch == " " else ch for ch in ascii_text if ch == " " or ch.isalnum()
-        ]
-        pid = self._session.pid
-        wid = self._session.window_id
-        sid = self._session.session_id
-        lines: list[str] = []
-        if click_before is not None:
-            bx, by = round(click_before[0], 1), round(click_before[1], 1)
-            lines.append(
-                f"await cua.call('click', {{pid: {pid}, window_id: {wid}, x: {bx}, y: {by}, session: {json.dumps(sid)}}});"
-            )
-            lines.append("await cua.sleep(500);")
-        lines.append(f"const keys = {json.dumps(keys)};")
-        lines.append(
-            f"for (const k of keys) {{ "
-            f"await cua.call('press_key', {{pid: {pid}, window_id: {wid}, key: k, post_action_wait: 'none', session: {json.dumps(sid)}}}); }}"
-        )
-        if click_after is not None:
-            ax, ay = round(click_after[0], 1), round(click_after[1], 1)
-            lines.append("await cua.sleep(350);")
-            lines.append(
-                f"await cua.call('click', {{pid: {pid}, window_id: {wid}, x: {ax}, y: {ay}, session: {json.dumps(sid)}}});"
-            )
-        if press_return:
-            lines.append("await cua.sleep(250);")
-            lines.append(
-                f"await cua.call('press_key', {{pid: {pid}, window_id: {wid}, key: 'return', session: {json.dumps(sid)}}});"
-            )
-        lines.append("return 'ok';")
-        self._session.run_script(" ".join(lines), timeout_ms=60000, max_calls=max(100, len(keys) + 20))
-
     def _dismiss_known_modals(self, ocr: OcrResult) -> bool:
         full = ocr.full_text()
-        if "服务提示" in full and "Hello" in full or "服务提示" in full:
+        if "服务提示" in full:
             ack = ocr.find_first("我知道了", "知道了", "关闭", "同意")
             if ack is not None:
                 self._trace(f"dismissing modal via button '{ack.text}'")
@@ -294,16 +254,16 @@ class AntFortuneStateMachine:
     def _open_ant_fortune_via_spotlight(self) -> tuple[ScreenState, OcrResult]:
         self._open_spotlight()
         self._sleep(0.9)
-        ocr = self._session.snapshot_ocr()
+        _, ocr = self._observe()
         ant_label = ocr.find_first("蚂蚁财富", "蚂蚁财", "蚁财富")
         if ant_label is not None:
             self._trace(f"clicking 蚂蚁财富 icon above ({ant_label.cx}, {ant_label.cy})")
             self._session.click(ant_label.cx, max(40.0, ant_label.cy - (self._session.height * 0.042)))
         else:
             self._trace("typing mayicaifu in Spotlight")
-            self._type_keys_script("mayicaifu", press_return=False)
+            self._session.type_ascii_keys("mayicaifu", press_return=False)
             self._sleep(1.0)
-            ocr = self._session.snapshot_ocr()
+            _, ocr = self._observe()
             ant_label = ocr.find_first("蚂蚁财富", "蚂蚁财", "蚁财富")
             if ant_label is not None:
                 self._session.click(ant_label.cx, ant_label.cy)
@@ -329,6 +289,25 @@ class AntFortuneStateMachine:
             hint="Confirm Ant Fortune (蚂蚁财富) is installed on your iPhone.",
         )
 
+    def _find_bottom_tab(self, ocr: OcrResult) -> OcrItem | None:
+        return next(
+            (
+                item
+                for item in ocr.items
+                if item.cy > self._session.height * 0.86
+                and any(lbl in item.text for lbl in ("基金", "股票", "自选", "社区", "我的"))
+            ),
+            None,
+        )
+
+    def _close_ma_xiaocai_chat(self, ocr: OcrResult) -> tuple[ScreenState, OcrResult]:
+        ma_title = ocr.find_first("蚂小财")
+        close_y = ma_title.cy if ma_title is not None else self._session.height * 0.155
+        self._trace(f"closing current Ma Xiaocai chat via ({self._session.width * 0.875:.1f}, {close_y:.1f})")
+        self._session.click(self._session.width * 0.875, close_y)
+        self._sleep(0.8)
+        return self._observe()
+
     def _open_fresh_ma_xiaocai(self, state: ScreenState, ocr: OcrResult) -> OcrResult:
         if state == ScreenState.MA_XIAOCAI_FRESH:
             return ocr
@@ -337,7 +316,6 @@ class AntFortuneStateMachine:
             for attempt in range(3):
                 title_item = ocr.find_first("帮我盯", "帮我町", "持仓分析", "全部持仓")
                 close_y = title_item.cy if title_item is not None else self._session.height * 0.163
-                # Try top-right close X first (modal subpages like 帮我盯), then top-left back arrow
                 close_x = self._session.width * (0.885 if attempt % 2 == 0 else 0.085)
                 self._trace(f"exiting Ant Fortune subpage via ({close_x:.1f}, {close_y:.1f})")
                 self._session.click(close_x, close_y)
@@ -355,48 +333,24 @@ class AntFortuneStateMachine:
                 return ocr
 
         if state == ScreenState.MA_XIAOCAI_CHAT:
-            # Tap top-right close X aligned horizontally with the 蚂小财 header
-            ma_title = ocr.find_first("蚂小财")
-            close_y = ma_title.cy if ma_title is not None else self._session.height * 0.155
-            self._trace(f"closing current Ma Xiaocai chat via ({self._session.width * 0.875:.1f}, {close_y:.1f})")
-            self._session.click(self._session.width * 0.875, close_y)
-            self._sleep(0.8)
-            ocr = self._session.snapshot_ocr()
-            state = detect_screen(ocr)
+            state, ocr = self._close_ma_xiaocai_chat(ocr)
             if state == ScreenState.MA_XIAOCAI_FRESH:
                 return ocr
 
-        if state == ScreenState.ANT_FORTUNE_HOME:
-            # Anchor the bottom prompt pill relative to the bottom tab bar (基金/股票/自选/我的),
-            # never relying on rotating placeholder text or hitting the 帮我盯 card above it.
-            tab_item = next(
-                (
-                    item
-                    for item in ocr.items
-                    if item.cy > self._session.height * 0.86
-                    and any(lbl in item.text for lbl in ("基金", "股票", "自选", "社区", "我的"))
-                ),
-                None,
-            )
+        for _ in range(2):
+            if state != ScreenState.ANT_FORTUNE_HOME:
+                break
+            tab_item = self._find_bottom_tab(ocr)
             if "盯市场" not in ocr.full_text() and "复盘每日持仓" not in ocr.full_text():
                 tab_y = tab_item.cy if tab_item is not None else self._session.height * 0.94
                 self._trace(f"switching to bottom-left Ma Xiaocai home tab at y={tab_y:.1f}")
                 self._session.click(self._session.width * 0.11, tab_y)
                 self._sleep(0.7)
-                ocr = self._session.snapshot_ocr()
-                tab_item = next(
-                    (
-                        item
-                        for item in ocr.items
-                        if item.cy > self._session.height * 0.86
-                        and any(lbl in item.text for lbl in ("基金", "股票", "自选", "社区", "我的"))
-                    ),
-                    tab_item,
-                )
+                state, ocr = self._observe()
+                tab_item = self._find_bottom_tab(ocr) or tab_item
 
             if tab_item is not None:
                 pill_y = tab_item.cy - self._session.height * 0.088
-                # Prefer an OCR text item sitting right inside the prompt pill band
                 pill_text = next(
                     (
                         item
@@ -418,19 +372,22 @@ class AntFortuneStateMachine:
             self._session.click(target_x, target_y)
             for _ in range(6):
                 self._sleep(0.6)
-                ocr = self._session.snapshot_ocr()
+                state, ocr = self._observe()
                 if self._dismiss_known_modals(ocr):
                     continue
-                next_state = detect_screen(ocr)
-                if next_state in (ScreenState.MA_XIAOCAI_FRESH, ScreenState.MA_XIAOCAI_CHAT):
+                if state == ScreenState.MA_XIAOCAI_FRESH:
                     return ocr
+                if state == ScreenState.MA_XIAOCAI_CHAT:
+                    # Avoid stale conversation history contaminating the new reply
+                    state, ocr = self._close_ma_xiaocai_chat(ocr)
+                    break
 
         raise SkillError(
             "ui_navigation_failed",
-            f"Unable to navigate into Ma Xiaocai from screen state '{state.value}'.",
+            f"Unable to navigate into a fresh Ma Xiaocai chat from screen state '{state.value}'.",
         )
 
-    def _find_chat_input_draft(self, ocr: OcrResult) -> tuple[float, float, str] | None:
+    def _find_chat_input_draft(self, ocr: OcrResult) -> OcrItem | None:
         """Locate any existing non-placeholder draft text sitting inside the bottom chat input box."""
         chips = ocr.find_first("AI 陪我选", "AI陪我选", "帮我盯", "持仓分析")
         disclaimer = ocr.find_first("部分内容由AI生成", "不构成投资建议")
@@ -444,7 +401,7 @@ class AntFortuneStateMachine:
             if low_y < item.cy < high_y:
                 txt = item.text.strip()
                 if txt and not any(ph in txt for ph in ("输入", "按住", "说话")):
-                    return (item.cx, item.cy, txt)
+                    return item
         return None
 
     def _submit_query(self, query: QuerySpec, ocr: OcrResult) -> None:
@@ -464,10 +421,9 @@ class AntFortuneStateMachine:
         else:
             draft = self._find_chat_input_draft(ocr)
             if draft is not None:
-                # Click toward the right edge of the draft so backspaces erase all stale characters
-                input_xy = (self._session.width * 0.72, draft[1])
-                clear_backspaces = min(60, len(draft[2]) + 12)
-                send_y = min(self._session.height * 0.955, draft[1] + self._session.height * 0.043)
+                input_xy = (self._session.width * 0.72, draft.cy)
+                clear_backspaces = min(60, len(draft.text.strip()) + 12)
+                send_y = min(self._session.height * 0.955, draft.cy + self._session.height * 0.043)
                 self._trace(f"clearing stale draft ({clear_backspaces} backspaces) before typing")
             else:
                 input_xy = (self._session.width * 0.36, self._session.height * 0.907)
@@ -478,7 +434,7 @@ class AntFortuneStateMachine:
             f"submitting ascii prompt ({len(ascii_prompt)} chars) "
             f"input=({input_xy[0]:.1f},{input_xy[1]:.1f}) send=({send_focused_xy[0]:.1f},{send_focused_xy[1]:.1f})"
         )
-        self._type_keys_script(
+        self._session.type_ascii_keys(
             ascii_prompt,
             click_before=input_xy,
             click_after=send_focused_xy,
@@ -486,8 +442,6 @@ class AntFortuneStateMachine:
         )
 
     def _scroll_reply_to_bottom(self, ocr: OcrResult, attempt: int) -> None:
-        # 1. If Apple Vision OCR detected the centered floating "↓" button (even merged with background text),
-        #    click horizontally dead-center (width * 0.50) at that exact Y coordinate.
         down_arrow = next(
             (
                 item
@@ -514,7 +468,6 @@ class AntFortuneStateMachine:
             self._session.click(self._session.width * 0.50, scroll_y)
             return
 
-        # 2. Fallback: swipe up in the chat viewport to scroll all the way to the reply footer.
         self._trace(f"swiping up to reveal reply footer (attempt={attempt})")
         self._session.drag(
             self._session.width * 0.50,
@@ -524,7 +477,7 @@ class AntFortuneStateMachine:
         )
 
     def _wait_for_reply_completion(self, query: QuerySpec) -> OcrResult:
-        deadline = time.monotonic() + self._reply_timeout_s
+        deadline = self._clock() + self._reply_timeout_s
         last_text = ""
         stable_polls = 0
         scroll_attempts = 0
@@ -532,11 +485,10 @@ class AntFortuneStateMachine:
         resubmit_retries = 0
         welcome_polls = 0
 
-        while time.monotonic() < deadline:
+        while self._clock() < deadline:
             _, ocr = self._observe()
             full = ocr.full_text()
 
-            # Dismiss accidental modal sheets (e.g. 服务提示)
             if self._dismiss_known_modals(ocr):
                 continue
 
@@ -546,8 +498,8 @@ class AntFortuneStateMachine:
                 draft = self._find_chat_input_draft(ocr)
                 if send_retries < 2 and draft is not None:
                     send_retries += 1
-                    self._trace(f"prompt visible in input bar at y={draft[1]:.1f}; clicking send")
-                    self._session.click(self._session.width * 0.884, draft[1])
+                    self._trace(f"prompt visible in input bar at y={draft.cy:.1f}; clicking send")
+                    self._session.click(self._session.width * 0.884, draft.cy)
                 elif welcome_polls >= 2 and resubmit_retries < 1:
                     resubmit_retries += 1
                     welcome_polls = 0
@@ -579,7 +531,6 @@ class AntFortuneStateMachine:
                 stable_polls = 0
                 last_text = body
 
-            # Wait for streaming text to stabilize before scrolling to bottom ("已完成分析" appears while still streaming)
             if stable_polls >= 1 and len(body) >= 20 and not is_streaming and scroll_attempts < 4:
                 self._scroll_reply_to_bottom(ocr, scroll_attempts)
                 scroll_attempts += 1
@@ -633,8 +584,7 @@ class AntFortuneStateMachine:
     def run_queries(self, queries: Sequence[QuerySpec]) -> list[QueryResult]:
         state, ocr = self._wait_ready_screen()
         if self._dismiss_known_modals(ocr):
-            ocr = self._session.snapshot_ocr()
-            state = detect_screen(ocr)
+            state, ocr = self._observe()
         if state not in (
             ScreenState.ANT_FORTUNE_HOME,
             ScreenState.ANT_FORTUNE_SUBPAGE,
@@ -646,8 +596,7 @@ class AntFortuneStateMachine:
         results: list[QueryResult] = []
         for idx, query in enumerate(queries):
             if idx > 0:
-                ocr = self._session.snapshot_ocr()
-                state = detect_screen(ocr)
+                state, ocr = self._observe()
             chat_ocr = self._open_fresh_ma_xiaocai(state, ocr)
             self._submit_query(query, chat_ocr)
             self._sleep(min(0.8, self._poll_interval_s))

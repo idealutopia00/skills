@@ -119,14 +119,14 @@ def _find_secondary_display_origin() -> tuple[float, float] | None:
 
 
 @dataclass
-class MirrorWindow:
+class WindowGeometry:
     pid: int
     window_id: int
     width: int
     height: int
 
 
-def _select_mirror_window(windows: list[dict[str, Any]], pid: int) -> MirrorWindow | None:
+def _select_mirror_window(windows: list[dict[str, Any]], pid: int) -> WindowGeometry | None:
     candidates: list[dict[str, Any]] = []
     for win in windows:
         title = str(win.get("title", ""))
@@ -142,7 +142,6 @@ def _select_mirror_window(windows: list[dict[str, Any]], pid: int) -> MirrorWind
     if not candidates:
         return None
 
-    # Prefer on-screen main mirroring windows with portrait aspect ratio
     candidates.sort(
         key=lambda win: (
             bool(win.get("is_on_screen")),
@@ -154,7 +153,7 @@ def _select_mirror_window(windows: list[dict[str, Any]], pid: int) -> MirrorWind
     )
     chosen = candidates[0]
     bounds = chosen.get("bounds") or {}
-    return MirrorWindow(
+    return WindowGeometry(
         pid=int(chosen.get("pid", pid)),
         window_id=int(chosen["window_id"]),
         width=int(round(float(bounds.get("width", 388)))),
@@ -169,9 +168,8 @@ class MirrorSession:
         driver: CuaDriverProtocol,
         ocr_fn: OcrFn,
         session_id: str,
-        window: MirrorWindow,
+        window: WindowGeometry,
         mark_clipboard_dirty: Callable[[], None],
-        debug_trace: bool = False,
     ) -> None:
         self._driver = driver
         self._ocr_fn = ocr_fn
@@ -181,11 +179,15 @@ class MirrorSession:
         self.width = window.width
         self.height = window.height
         self._mark_clipboard_dirty = mark_clipboard_dirty
-        self._debug_trace = debug_trace
 
-    def _trace(self, message: str) -> None:
-        if self._debug_trace:
-            print(f"[ant-fortune-get] {message}", file=sys.stderr)
+    def _window_call(self, tool: str, extra: dict[str, Any]) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "pid": self.pid,
+            "window_id": self.window_id,
+            "session": self.session_id,
+        }
+        payload.update(extra)
+        return self._driver.call(tool, payload)
 
     def snapshot_ocr(self) -> OcrResult:
         fd, raw_path = tempfile.mkstemp(prefix="afg-ocr-", suffix=".png")
@@ -196,14 +198,11 @@ class MirrorSession:
             last_err: Exception | None = None
             for attempt in range(3):
                 try:
-                    res = self._driver.call(
+                    res = self._window_call(
                         "get_window_state",
                         {
-                            "pid": self.pid,
-                            "window_id": self.window_id,
                             "include_accessibility_tree": False,
                             "screenshot_out_file": str(tmp_path),
-                            "session": self.session_id,
                         },
                     )
                     if tmp_path.exists() and tmp_path.stat().st_size > 0:
@@ -214,6 +213,7 @@ class MirrorSession:
                 time.sleep(0.35 * (attempt + 1))
             if last_err is not None:
                 raise last_err
+
             ocr = self._ocr_fn(tmp_path)
             shot_w = int(res.get("screenshot_width") or ocr.width)
             shot_h = int(res.get("screenshot_height") or ocr.height)
@@ -244,74 +244,69 @@ class MirrorSession:
                 pass
 
     def click(self, x: float, y: float) -> dict[str, Any]:
-        return self._driver.call(
-            "click",
-            {
-                "pid": self.pid,
-                "window_id": self.window_id,
-                "x": round(x, 1),
-                "y": round(y, 1),
-                "session": self.session_id,
-            },
-        )
+        return self._window_call("click", {"x": round(x, 1), "y": round(y, 1)})
 
     def invoke_menu(self, path: list[str]) -> dict[str, Any]:
-        return self._driver.call(
-            "invoke_menu",
-            {
-                "pid": self.pid,
-                "window_id": self.window_id,
-                "path": path,
-                "session": self.session_id,
-            },
-        )
-
-    def scroll(self, x: float, y: float, direction: str, amount: int = 10) -> dict[str, Any]:
-        return self._driver.call(
-            "scroll",
-            {
-                "pid": self.pid,
-                "window_id": self.window_id,
-                "x": round(x, 1),
-                "y": round(y, 1),
-                "direction": direction,
-                "amount": amount,
-                "session": self.session_id,
-            },
-        )
+        return self._window_call("invoke_menu", {"path": path})
 
     def drag(self, from_x: float, from_y: float, to_x: float, to_y: float) -> dict[str, Any]:
-        return self._driver.call(
+        return self._window_call(
             "drag",
             {
-                "pid": self.pid,
-                "window_id": self.window_id,
                 "from_x": round(from_x, 1),
                 "from_y": round(from_y, 1),
                 "to_x": round(to_x, 1),
                 "to_y": round(to_y, 1),
-                "session": self.session_id,
             },
         )
 
-    def press_key(self, key: str, *, fast: bool = False) -> dict[str, Any]:
-        args: dict[str, Any] = {
-            "pid": self.pid,
-            "window_id": self.window_id,
-            "key": key,
-            "session": self.session_id,
-        }
-        if fast:
-            args["post_action_wait"] = "none"
-        return self._driver.call("press_key", args)
+    def press_key(self, key: str) -> dict[str, Any]:
+        return self._window_call("press_key", {"key": key})
 
-    def run_script(self, script: str, *, timeout_ms: int = 30000, max_calls: int = 200) -> dict[str, Any]:
+    def type_ascii_keys(
+        self,
+        ascii_text: str,
+        *,
+        click_before: tuple[float, float] | None = None,
+        click_after: tuple[float, float] | None = None,
+        clear_backspaces: int = 0,
+        press_return: bool = False,
+    ) -> dict[str, Any]:
+        """Type ASCII keys in a single background Cua Driver run_script call."""
+        keys = ["backspace"] * clear_backspaces + [
+            "space" if ch == " " else ch for ch in ascii_text if ch == " " or ch.isalnum()
+        ]
+        sid_json = json.dumps(self.session_id)
+        lines: list[str] = []
+        if click_before is not None:
+            bx, by = round(click_before[0], 1), round(click_before[1], 1)
+            lines.append(
+                f"await cua.call('click', {{pid: {self.pid}, window_id: {self.window_id}, x: {bx}, y: {by}, session: {sid_json}}});"
+            )
+            lines.append("await cua.sleep(500);")
+        lines.append(f"const keys = {json.dumps(keys)};")
+        lines.append(
+            f"for (const k of keys) {{ "
+            f"await cua.call('press_key', {{pid: {self.pid}, window_id: {self.window_id}, key: k, post_action_wait: 'none', session: {sid_json}}}); }}"
+        )
+        if click_after is not None:
+            ax, ay = round(click_after[0], 1), round(click_after[1], 1)
+            lines.append("await cua.sleep(350);")
+            lines.append(
+                f"await cua.call('click', {{pid: {self.pid}, window_id: {self.window_id}, x: {ax}, y: {ay}, session: {sid_json}}});"
+            )
+        if press_return:
+            lines.append("await cua.sleep(250);")
+            lines.append(
+                f"await cua.call('press_key', {{pid: {self.pid}, window_id: {self.window_id}, key: 'return', session: {sid_json}}});"
+            )
+        lines.append("return 'ok';")
         return self._driver.call(
             "run_script",
             {
-                "script": script,
-                "timeout_ms": timeout_ms,
-                "max_calls": max_calls,
+                "script": " ".join(lines),
+                "timeout_ms": 60000,
+                "max_calls": max(100, len(keys) + 20),
                 "session": self.session_id,
             },
         )
@@ -338,19 +333,16 @@ class ImplicitSessionGuard:
         driver: CuaDriverProtocol,
         ocr_fn: OcrFn,
         keep_session: bool = False,
-        use_virtual_display: bool = False,
         debug_trace: bool = False,
         window_wait_s: float = 12.0,
     ) -> None:
         self._driver = driver
         self._ocr_fn = ocr_fn
         self._keep_session = keep_session
-        self._use_virtual_display = use_virtual_display
         self._debug_trace = debug_trace
         self._window_wait_s = window_wait_s
 
         self._session_id = f"afg-{uuid.uuid4().hex[:8]}"
-        self._display_id: int | None = None
         self._pid: int | None = None
         self._window_id: int | None = None
         self._saved_clipboard: str | None = None
@@ -410,25 +402,6 @@ class ImplicitSessionGuard:
                 pass
             self._backup_clipboard()
 
-            display_bounds: dict[str, Any] | None = None
-            if self._use_virtual_display:
-                try:
-                    display_bounds = self._driver.call(
-                        "agent_display",
-                        {
-                            "action": "create",
-                            "width": 1600,
-                            "height": 1200,
-                            "name": "AntFortuneVirtual",
-                            "session": self._session_id,
-                        },
-                    )
-                    if display_bounds.get("display_id") is not None:
-                        self._display_id = int(display_bounds["display_id"])
-                        self._trace(f"created virtual display id={self._display_id}")
-                except Exception as exc:
-                    self._trace(f"virtual display unavailable, continuing off-focus: {exc}")
-
             launch_res = self._driver.call(
                 "launch_app",
                 {"bundle_id": IPHONE_MIRRORING_BUNDLE_ID, "session": self._session_id},
@@ -460,26 +433,7 @@ class ImplicitSessionGuard:
                 )
             self._window_id = window.window_id
 
-            if display_bounds is not None and self._display_id is not None:
-                target_x = float(display_bounds.get("x", -1280.0)) + 80.0
-                target_y = float(display_bounds.get("y", 0.0)) + 50.0
-                try:
-                    self._driver.call(
-                        "set_window_frame",
-                        {
-                            "pid": window.pid,
-                            "window_id": window.window_id,
-                            "x": target_x,
-                            "y": target_y,
-                            "width": max(window.width, 356),
-                            "height": max(window.height, 784),
-                            "session": self._session_id,
-                        },
-                    )
-                    self._trace("moved iPhone Mirroring window onto virtual display")
-                except Exception as exc:
-                    self._trace(f"set_window_frame skipped: {exc}")
-            elif window.width < 150 or window.height < 300:
+            if window.width < 150 or window.height < 300:
                 secondary_origin = _find_secondary_display_origin()
                 if secondary_origin is not None:
                     sx, sy = secondary_origin
@@ -498,7 +452,9 @@ class ImplicitSessionGuard:
                         )
                         window.width = 356
                         window.height = 784
-                        self._trace(f"expanded Stage-Manager-collapsed window onto secondary display ({sx:.0f}, {sy:.0f})")
+                        self._trace(
+                            f"expanded Stage-Manager-collapsed window onto secondary display ({sx:.0f}, {sy:.0f})"
+                        )
                         time.sleep(0.5)
                     except Exception as exc:
                         self._trace(f"secondary display expansion skipped: {exc}")
@@ -509,7 +465,6 @@ class ImplicitSessionGuard:
                 session_id=self._session_id,
                 window=window,
                 mark_clipboard_dirty=self._mark_clipboard_dirty,
-                debug_trace=self._debug_trace,
             )
             self._ensure_crisp_window_size(session)
             return session
@@ -518,7 +473,7 @@ class ImplicitSessionGuard:
             raise
 
     def _ensure_crisp_window_size(self, session: MirrorSession) -> None:
-        """Ensure iPhone Mirroring is at Larger size (~388x853) so 1x virtual-display OCR stays sharp."""
+        """Ensure iPhone Mirroring is at Larger size so local OCR stays sharp."""
         if session.width >= 360:
             return
         for menu_path in (["显示", "实际大小"], ["View", "Actual Size"]):
@@ -537,7 +492,7 @@ class ImplicitSessionGuard:
                 continue
 
     def _graceful_quit_mirroring(self) -> None:
-        """Prefer graceful menu Quit so iOS releases the Continuity session cleanly instead of timing out."""
+        """Prefer graceful menu Quit so iOS releases the Continuity session cleanly."""
         if self._pid is None:
             return
         quit_invoked = False
@@ -562,7 +517,6 @@ class ImplicitSessionGuard:
                 except Exception:
                     continue
         if quit_invoked:
-            # Allow a brief moment for graceful Continuity disconnect before fallback kill
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline:
                 try:
@@ -587,18 +541,6 @@ class ImplicitSessionGuard:
         self._restore_clipboard()
         if not self._keep_session and self._pid is not None:
             self._graceful_quit_mirroring()
-        if self._display_id is not None:
-            try:
-                self._driver.call(
-                    "agent_display",
-                    {
-                        "action": "remove",
-                        "display_id": self._display_id,
-                        "session": self._session_id,
-                    },
-                )
-            except Exception:
-                pass
         if self._session_started:
             try:
                 self._driver.call("end_session", {"session": self._session_id})

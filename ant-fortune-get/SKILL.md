@@ -15,11 +15,11 @@ Resolve this skill's directory and run the bundled script directly:
 # Default asset summary (总资产 / 昨日收益 / 累计收益)
 python3 scripts/ant_fortune_get.py
 
-# Holdings breakdown or multiple queries in one session
-python3 scripts/ant_fortune_get.py --preset summary --preset holdings
+# Holdings or trade history presets (repeatable in one session)
+python3 scripts/ant_fortune_get.py --preset summary --preset holdings --preset trades
 
-# Custom read-only question (Chinese or English)
-python3 scripts/ant_fortune_get.py --query "黄金宝和余额宝当前占比分别是多少"
+# Custom read-only question (including querying buy/sell trade records)
+python3 scripts/ant_fortune_get.py --query "查询我当日的买入卖出交易记录明细"
 
 # Machine-readable JSON output
 python3 scripts/ant_fortune_get.py --preset summary --format json

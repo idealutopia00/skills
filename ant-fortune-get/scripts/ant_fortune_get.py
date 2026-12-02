@@ -117,6 +117,11 @@ def run_cli(
         rendered_err = format_error(err, fmt)
         print(rendered_err, file=sys.stdout if fmt == "json" else sys.stderr)
         return 1
+    except Exception as exc:
+        fallback = SkillError("ui_navigation_failed", f"Unexpected automation error: {exc}")
+        rendered_err = format_error(fallback, fmt)
+        print(rendered_err, file=sys.stdout if fmt == "json" else sys.stderr)
+        return 1
 
     rendered = format_snapshots(results, fmt)
     print(rendered)

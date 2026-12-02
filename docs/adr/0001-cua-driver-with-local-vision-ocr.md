@@ -17,4 +17,7 @@ We drive the **iPhone Mirroring Session** through the local `cua-driver` daemon 
 
 - The happy path spends **0 LLM vision tokens** and runs at local script speed.
 - The skill requires the local `cua-driver` daemon with macOS Accessibility and Screen Recording permissions granted.
-- If an unexpected UI change or modal prevents deterministic matching, the script fails fast with structured diagnostics so the calling agent can intervene only as a fallback.
+- **Empirical macOS `ScreenContinuity` workarounds**:
+  - Background `type_text` (Unicode CGEvent) and background `Cmd+V` are ignored by `ScreenContinuity`; therefore Chinese prompts are converted locally via macOS CoreFoundation (`CFStringTransform`) to ASCII Pinyin and injected via batched `cua-driver` `press_key` events, which **Ma Xiaocai** interprets accurately while replying in full Chinese Markdown.
+  - When macOS Stage Manager collapses a freshly launched `iPhone Mirroring` window to a narrow sidebar strip, the runner queries existing secondary physical screens via AppKit (`NSScreen`) and expands the window onto an existing secondary screen via `set_window_frame`, avoiding virtual-display flicker.
+- If an unexpected UI change, auth prompt, unreachable phone, or transactional screen is encountered, the script fails fast with structured diagnostics so the calling agent can inform the user without disrupting foreground work.

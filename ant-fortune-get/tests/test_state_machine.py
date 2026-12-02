@@ -66,12 +66,20 @@ class ScriptedMirrorSession:
         self.events.append(("drag", (round(from_x, 1), round(from_y, 1), round(to_x, 1), round(to_y, 1))))
         return {"ok": True}
 
-    def press_key(self, key: str, *, fast: bool = False) -> dict[str, Any]:
+    def press_key(self, key: str) -> dict[str, Any]:
         self.events.append(("press_key", key))
         return {"ok": True}
 
-    def run_script(self, script: str, *, timeout_ms: int = 30000, max_calls: int = 200) -> dict[str, Any]:
-        self.events.append(("run_script", script))
+    def type_ascii_keys(
+        self,
+        ascii_text: str,
+        *,
+        click_before: tuple[float, float] | None = None,
+        click_after: tuple[float, float] | None = None,
+        clear_backspaces: int = 0,
+        press_return: bool = False,
+    ) -> dict[str, Any]:
+        self.events.append(("type_ascii_keys", ascii_text))
         return {"ok": True}
 
     def read_clipboard(self) -> str:
@@ -222,7 +230,7 @@ def test_state_machine_hard_aborts_on_forbidden_transaction_screen(tx_frame: Ocr
             [QuerySpec(label="summary", prompt="总资产", input_ascii="wodezongzichan")]
         )
     assert exc_info.value.code == "read_only_blocked"
-    assert not any(ev[0] in ("click", "invoke_menu", "run_script", "press_key") for ev in session.events)
+    assert not any(ev[0] in ("click", "invoke_menu", "type_ascii_keys", "press_key") for ev in session.events)
 
 
 @pytest.mark.parametrize(
@@ -252,7 +260,65 @@ def test_state_machine_fails_fast_with_phone_unreachable_when_mirroring_cannot_r
         )
     assert exc_info.value.code == "phone_unreachable"
     # Must abort immediately without clicking or invoking Spotlight
-    assert not any(ev[0] in ("click", "invoke_menu", "run_script") for ev in session.events)
+    assert not any(ev[0] in ("click", "invoke_menu", "type_ascii_keys") for ev in session.events)
+
+
+def test_state_machine_raises_reply_timeout_when_streaming_never_finishes() -> None:
+    from state_machine import AntFortuneStateMachine
+
+    frames = [
+        _ocr(("蚂小财", 95, 114), ("今天有什么可以帮到你?", 170, 490), ("输入或按住说话…", 130, 773)),
+        _ocr(("蚂小财", 95, 114), ("正在分析您的持仓", 150, 200), ("输入或按住说话…", 130, 773)),
+    ]
+    session = ScriptedMirrorSession(frames)
+    ticks = iter([0.0, 1.0, 2.0, 6.0])
+    machine = AntFortuneStateMachine(
+        session=session,  # type: ignore[arg-type]
+        reply_timeout_s=5.0,
+        poll_interval_s=0.0,
+        sleep_fn=lambda _: None,
+        clock_fn=lambda: next(ticks, 10.0),
+    )
+
+    with pytest.raises(SkillError) as exc_info:
+        machine.run_queries([QuerySpec(label="summary", prompt="总资产", input_ascii="zongzichan")])
+    assert exc_info.value.code == "reply_timeout"
+
+
+def test_state_machine_resets_stale_chat_entered_from_home_before_asking() -> None:
+    from state_machine import AntFortuneStateMachine
+
+    frames = [
+        # Ant Fortune home
+        _ocr(("复盘每日持仓", 90, 460), ("基金", 100, 810), ("我的", 345, 810)),
+        # Clicking prompt pill opens stale chat with old footer -> must close & reopen fresh
+        _ocr(
+            ("蚂小财", 95, 114),
+            ("旧对话内容", 120, 298),
+            ("以上服务由蚂蚁（杭州）基金销售有限公司提供", 211, 465),
+        ),
+        # After closing stale chat -> back on Ant Fortune home
+        _ocr(("复盘每日持仓", 90, 460), ("基金", 100, 810), ("我的", 345, 810)),
+        # Second click opens fresh Ma Xiaocai chat
+        _ocr(("蚂小财", 95, 114), ("今天有什么可以帮到你?", 170, 490), ("输入或按住说话…", 130, 773)),
+        # New reply completes
+        _ocr(
+            ("蚂小财", 95, 114),
+            ("新对话结果", 120, 298),
+            ("以上服务由蚂蚁（杭州）基金销售有限公司提供", 211, 465),
+            ("深度分析", 322, 501),
+        ),
+    ]
+    session = ScriptedMirrorSession(frames, copy_returns=["干净新对话结果"])
+    machine = AntFortuneStateMachine(
+        session=session,  # type: ignore[arg-type]
+        reply_timeout_s=5.0,
+        poll_interval_s=0.0,
+        sleep_fn=lambda _: None,
+    )
+
+    results = machine.run_queries([QuerySpec(label="summary", prompt="总资产", input_ascii="zongzichan")])
+    assert results[0].reply == "干净新对话结果"
 
 
 def test_state_machine_clicks_send_on_noisy_ocr_prompt_text() -> None:

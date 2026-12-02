@@ -36,9 +36,6 @@ class OcrResult:
                 return item
         return None
 
-    def find_all(self, *substrings: str) -> list[OcrItem]:
-        return [item for item in self.items if any(sub in item.text for sub in substrings)]
-
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SWIFT_SRC = SCRIPTS_DIR / "vision_ocr.swift"

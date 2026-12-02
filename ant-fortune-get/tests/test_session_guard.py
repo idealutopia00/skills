@@ -187,22 +187,19 @@ def test_select_mirror_window_accepts_compact_initial_window() -> None:
     assert win.window_id == 101
 
 
-def test_session_guard_optional_virtual_display_is_removed_on_teardown() -> None:
+def test_session_guard_restores_clipboard_on_happy_path() -> None:
     from cua_client import ImplicitSessionGuard
 
-    driver = FakeCuaDriver()
+    driver = FakeCuaDriver(initial_clipboard="keep-my-clipboard")
     guard = ImplicitSessionGuard(
         driver=driver,
         ocr_fn=lambda p: OcrResult(388, 853, []),
-        use_virtual_display=True,
     )
-    with guard:
-        pass
+    with guard as session:
+        session.write_clipboard("temporary-sentinel")
+        assert driver.clipboard_text == "temporary-sentinel"
 
-    assert any(
-        name == "agent_display" and args.get("action") == "remove" and args.get("display_id") == 9
-        for name, args in driver.calls
-    )
+    assert driver.clipboard_text == "keep-my-clipboard"
 
 
 def test_session_guard_keep_session_preserves_mirroring_process() -> None:

@@ -85,6 +85,8 @@ def test_multiple_presets_and_custom_query_in_single_run(
     "blocked_query",
     [
         "帮我买入1000元余额宝",
+        "请帮我购买500元黄金ETF",
+        "确认支付这笔订单",
         "卖出我的国泰黄金ETF",
         "帮我赎回华富中证科创创业50",
         "把500元转出到银行卡",
@@ -122,7 +124,11 @@ def test_read_only_guardrail_blocks_transactional_queries_before_executor(
         "查看我当前的黄金宝持仓和昨日收益",
         "分析我的基金收益和盈亏分布",
         "对比我持有的纳斯达克和标普500表现",
+        "获取我当日的交易记录里的买入卖出数据",
+        "查询我最近一周的基金申购和赎回明细",
+        "我上个月买入黄金宝的成本价是多少",
         "Why did my gold fund drop yesterday?",
+        "Show my buy and sell order history for today",
     ],
 )
 def test_read_only_guardrail_allows_informational_queries(
@@ -175,3 +181,20 @@ def test_out_flag_persists_snapshot_only_when_explicitly_requested(tmp_path: Pat
     assert out_file.exists()
     content = out_file.read_text(encoding="utf-8")
     assert "38,644.72" in content
+
+
+def test_unexpected_runtime_error_is_returned_as_structured_json_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ant_fortune_get import run_cli
+    from models import QueryResult, QuerySpec
+
+    def crashing_executor(queries: list[QuerySpec]) -> list[QueryResult]:
+        raise RuntimeError("daemon disconnected")
+
+    code = run_cli(["--preset", "summary", "--format", "json"], executor=crashing_executor)
+    assert code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "ui_navigation_failed"
+    assert "daemon disconnected" in payload["error"]["message"]

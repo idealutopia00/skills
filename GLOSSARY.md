@@ -17,7 +17,7 @@ The built-in conversational AI assistant (蚂小财) inside **Ant Fortune** that
 _Avoid_: Bot, chatbot, AI chat, assistant
 
 **Query Preset**:
-A named, read-only question template (`summary`, `holdings`) sent to **Ma Xiaocai** when the caller does not supply a **Custom Query**.
+A named, read-only question template (`summary`, `holdings`, `trades`) sent to **Ma Xiaocai** when the caller does not supply a **Custom Query**.
 _Avoid_: Prompt macro, canned query, shortcut
 
 **Custom Query**:
