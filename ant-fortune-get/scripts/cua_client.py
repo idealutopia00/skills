@@ -101,7 +101,7 @@ def _find_secondary_display_origin() -> tuple[float, float] | None:
                     "for s in NSScreen.screens.dropFirst() { "
                     "let f = s.frame; "
                     "let topY = primaryH - (f.origin.y + f.size.height); "
-                    "print(Int(f.origin.x + 54), Int(topY + 120)); break }"
+                    "print(Int(f.origin.x + min(300, max(120, f.size.width * 0.25))), Int(topY + 120)); break }"
                 ),
             ],
             capture_output=True,
@@ -445,17 +445,17 @@ class ImplicitSessionGuard:
                                 "window_id": window.window_id,
                                 "x": sx,
                                 "y": sy,
-                                "width": 356,
-                                "height": 784,
+                                "width": 388,
+                                "height": 853,
                                 "session": self._session_id,
                             },
                         )
-                        window.width = 356
-                        window.height = 784
+                        window.width = 388
+                        window.height = 853
                         self._trace(
                             f"expanded Stage-Manager-collapsed window onto secondary display ({sx:.0f}, {sy:.0f})"
                         )
-                        time.sleep(0.5)
+                        time.sleep(0.6)
                     except Exception as exc:
                         self._trace(f"secondary display expansion skipped: {exc}")
 
