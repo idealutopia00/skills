@@ -29,7 +29,8 @@ Run `python3 scripts/ant_fortune_get.py --help` for optional flags (`--out`, `--
 
 ## Guardrails
 
-- **Read-only queries only**: This skill retrieves account information and blocks buying, selling, redeeming, transferring, or altering investment plans (`read_only_blocked`).
+- **Strict scope — Ma Xiaocai home chat only**: This skill may **only** obtain data by conversing with **Ma Xiaocai** (蚂小财) from the **Ant Fortune** home screen. Never navigate into other Ant Fortune tabs/sections (基金/股票/自选/社区/我的/交易页) to scrape, browse, or act, even during fallback troubleshooting.
+- **Strictly read-only**: Only informational asset/holdings/returns queries are allowed. Both query validation and live screen checks abort immediately with `read_only_blocked` if transactional intent or any buy/sell/redeem/payment screen is detected.
 - **Implicit execution**: Let the script handle background launching, Stage Manager window expansion, clipboard restore, and graceful cleanup. Keep the user's active window untouched; never run `open -a "iPhone Mirroring"` or pass foreground flags unless the user explicitly approves.
 - **Privacy**: Return the **Data Snapshot** directly in your response. Persist to disk with `--out` only when the user asks to save it.
 
@@ -40,6 +41,7 @@ When the script exits non-zero, read its `[ant-fortune-get:<code>]` error and ac
 | Error code | Action |
 | --- | --- |
 | `cua_unavailable` | Ask the user to start Cua Driver and grant Accessibility + Screen Recording via `cua-driver permissions grant`. |
+| `phone_unreachable` | Stop immediately and tell the user iPhone Mirroring cannot reach their iPhone (out of range, connection timed out, or phone currently in use); ask them to place the locked iPhone near the Mac and retry. |
 | `auth_required` | Ask the user to unlock/authenticate iPhone Mirroring once (or enable automatic authentication in iPhone Mirroring Settings), then re-run. |
 | `read_only_blocked` | Inform the user this skill is strictly read-only and refuse the transactional request. |
 | `background_unavailable` | Stop and report the macOS background restriction; ask the user before taking any foreground action. |

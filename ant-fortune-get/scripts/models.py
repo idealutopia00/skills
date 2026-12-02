@@ -6,6 +6,7 @@ from typing import Literal
 ErrorCode = Literal[
     "read_only_blocked",
     "cua_unavailable",
+    "phone_unreachable",
     "auth_required",
     "background_unavailable",
     "app_not_found",

@@ -25,7 +25,7 @@ A caller-supplied natural-language read-only question forwarded verbatim to **Ma
 _Avoid_: Freeform prompt, ad-hoc message
 
 **Read-Only Guardrail**:
-The hard policy that restricts every **Query Preset** and **Custom Query** to informational retrieval and blocks any transactional intent (buying, selling, transferring, or altering investment plans).
+The hard policy that restricts all retrieval exclusively to informational **Ma Xiaocai** home-screen chat queries, blocking both transactional prompts and any navigation into other **Ant Fortune** sections or transaction/payment screens.
 _Avoid_: Safety filter, prompt validator
 
 **iPhone Mirroring Session**:

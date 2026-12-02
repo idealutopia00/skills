@@ -198,20 +198,18 @@ def test_state_machine_falls_back_to_ocr_when_copy_clipboard_stays_sentinel() ->
     assert "以上服务由蚂蚁" not in results[0].reply
 
 
-def test_state_machine_clicks_reconnect_on_mirroring_timeout() -> None:
+@pytest.mark.parametrize(
+    "tx_frame",
+    [
+        _ocr(("确认买入", 194, 720), ("买入金额", 120, 320)),
+        _ocr(("确认赎回", 194, 720), ("国泰黄金ETF", 150, 260)),
+        _ocr(("输入支付密码", 194, 380)),
+    ],
+)
+def test_state_machine_hard_aborts_on_forbidden_transaction_screen(tx_frame: OcrResult) -> None:
     from state_machine import AntFortuneStateMachine
 
-    frames = [
-        _ocr(("已超时", 194, 380), ("iPhone 镜像连接", 194, 410), ("连接", 194, 470)),
-        _ocr(("蚂小财", 95, 114), ("今天有什么可以帮到你?", 170, 490), ("输入或按住说话…", 130, 773)),
-        _ocr(
-            ("蚂小财", 95, 114),
-            ("总持仓金额：38,644.72元", 120, 298),
-            ("以上服务由蚂蚁（杭州）基金销售有限公司提供", 211, 465),
-            ("深度分析", 322, 501),
-        ),
-    ]
-    session = ScriptedMirrorSession(frames, copy_returns=["重连后获取成功"])
+    session = ScriptedMirrorSession([tx_frame])
     machine = AntFortuneStateMachine(
         session=session,  # type: ignore[arg-type]
         reply_timeout_s=5.0,
@@ -219,11 +217,42 @@ def test_state_machine_clicks_reconnect_on_mirroring_timeout() -> None:
         sleep_fn=lambda _: None,
     )
 
-    results = machine.run_queries(
-        [QuerySpec(label="summary", prompt="总资产", input_ascii="wodezongzichan")]
+    with pytest.raises(SkillError) as exc_info:
+        machine.run_queries(
+            [QuerySpec(label="summary", prompt="总资产", input_ascii="wodezongzichan")]
+        )
+    assert exc_info.value.code == "read_only_blocked"
+    assert not any(ev[0] in ("click", "invoke_menu", "run_script", "press_key") for ev in session.events)
+
+
+@pytest.mark.parametrize(
+    "unreachable_frame",
+    [
+        _ocr(("已超时", 194, 380), ("iPhone 镜像连接", 194, 410), ("超时。", 194, 430), ("连接", 194, 470)),
+        _ocr(("无法连接到 iPhone 15", 194, 410), ("再试一次", 194, 470)),
+        _ocr(("iPhone 正在使用中", 194, 410)),
+    ],
+)
+def test_state_machine_fails_fast_with_phone_unreachable_when_mirroring_cannot_reach_phone(
+    unreachable_frame: OcrResult,
+) -> None:
+    from state_machine import AntFortuneStateMachine
+
+    session = ScriptedMirrorSession([unreachable_frame])
+    machine = AntFortuneStateMachine(
+        session=session,  # type: ignore[arg-type]
+        reply_timeout_s=5.0,
+        poll_interval_s=0.0,
+        sleep_fn=lambda _: None,
     )
-    assert results[0].reply == "重连后获取成功"
-    assert ("click", (194.0, 470.0)) in session.events
+
+    with pytest.raises(SkillError) as exc_info:
+        machine.run_queries(
+            [QuerySpec(label="summary", prompt="总资产", input_ascii="wodezongzichan")]
+        )
+    assert exc_info.value.code == "phone_unreachable"
+    # Must abort immediately without clicking or invoking Spotlight
+    assert not any(ev[0] in ("click", "invoke_menu", "run_script") for ev in session.events)
 
 
 def test_state_machine_clicks_send_on_noisy_ocr_prompt_text() -> None:

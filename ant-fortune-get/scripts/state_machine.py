@@ -16,7 +16,9 @@ from vision_ocr import OcrResult
 
 class ScreenState(Enum):
     CONNECTING = "connecting"
+    PHONE_UNREACHABLE = "phone_unreachable"
     AUTH_REQUIRED = "auth_required"
+    FORBIDDEN_TRANSACTION = "forbidden_transaction"
     MA_XIAOCAI_FRESH = "ma_xiaocai_fresh"
     MA_XIAOCAI_CHAT = "ma_xiaocai_chat"
     ANT_FORTUNE_HOME = "ant_fortune_home"
@@ -36,13 +38,37 @@ _AUTH_MARKERS = (
     "验证身份",
     "Authenticate",
     "Unlock iPhone",
+)
+_UNREACHABLE_MARKERS = (
+    "已超时",
+    "超时。",
+    "Timed Out",
+    "无法连接到",
+    "未能连接",
+    "Unable to Connect",
     "正在使用 iPhone",
     "正在使用iPhone",
     "iPhone 正在使用",
     "iPhone正在使用",
     "iPhone is in use",
-    "无法连接到",
-    "Unable to Connect",
+    "再试一次",
+    "Try Again",
+)
+_FORBIDDEN_TRANSACTION_MARKERS = (
+    "确认买入",
+    "立即买入",
+    "确认申购",
+    "买入金额",
+    "确认卖出",
+    "立即卖出",
+    "确认赎回",
+    "确认转出",
+    "确认转账",
+    "确认支付",
+    "立即支付",
+    "输入支付密码",
+    "输入交易密码",
+    "验证支付密码",
 )
 _CONNECTING_MARKERS = ("正在连接", "Connecting", "正在启动")
 _STREAMING_MARKERS = ("思考中", "正在分析", "正在查询", "正在生成", "分析中", "查询中")
@@ -69,8 +95,12 @@ def detect_screen(ocr: OcrResult) -> ScreenState:
     if not ocr.items:
         return ScreenState.CONNECTING
     full = ocr.full_text()
-    if any(marker in full for marker in _AUTH_MARKERS):
+    if any(marker in full for marker in _FORBIDDEN_TRANSACTION_MARKERS):
+        return ScreenState.FORBIDDEN_TRANSACTION
+    if any(marker in full for marker in _AUTH_MARKERS) and len(ocr.items) <= 12:
         return ScreenState.AUTH_REQUIRED
+    if any(marker in full for marker in _UNREACHABLE_MARKERS) and len(ocr.items) <= 12:
+        return ScreenState.PHONE_UNREACHABLE
     if any(marker in full for marker in _CONNECTING_MARKERS) and len(ocr.items) <= 6:
         return ScreenState.CONNECTING
 
@@ -148,50 +178,43 @@ class AntFortuneStateMachine:
         if self._debug_trace:
             print(f"[ant-fortune-get] {message}", file=sys.stderr)
 
-    def _wait_ready_screen(self) -> tuple[ScreenState, OcrResult]:
-        deadline = time.monotonic() + 24.0
-        reconnect_attempts = 0
-        while True:
-            ocr = self._session.snapshot_ocr()
-            full = ocr.full_text()
-            if ("已超时" in full or "超时" in full or "Timed Out" in full or "再试一次" in full or "未能连接" in full or "无法连接" in full) and len(ocr.items) <= 10:
-                connect_btn = next(
-                    (
-                        item
-                        for item in ocr.items
-                        if item.text.strip() in ("连接", "Connect", "再试一次", "Try Again", "重试")
-                    ),
-                    None,
-                )
-                if connect_btn is not None and reconnect_attempts < 2:
-                    reconnect_attempts += 1
-                    self._trace(
-                        f"connection timed out; clicking '{connect_btn.text}' to reconnect (attempt={reconnect_attempts})"
-                    )
-                    self._session.click(connect_btn.cx, connect_btn.cy)
-                    self._sleep(1.5)
-                    continue
-                raise SkillError(
-                    "auth_required",
-                    "iPhone Mirroring connection timed out.",
-                    hint="Ensure your iPhone is unlocked once/nearby with Wi-Fi and Bluetooth enabled, then retry.",
-                )
+    def _observe(self) -> tuple[ScreenState, OcrResult]:
+        """Capture OCR and enforce the hard Read-Only transaction-screen abort on every step."""
+        ocr = self._session.snapshot_ocr()
+        state = detect_screen(ocr)
+        if state == ScreenState.FORBIDDEN_TRANSACTION:
+            raise SkillError(
+                "read_only_blocked",
+                "Aborted immediately: detected a transactional/payment screen inside Ant Fortune.",
+                hint="This skill is strictly restricted to read-only Ma Xiaocai home chat queries; close the transaction screen manually before retrying.",
+            )
+        return state, ocr
 
-            state = detect_screen(ocr)
-            self._trace(f"screen={state.value} items={len(ocr.items)}")
+    def _wait_ready_screen(self) -> tuple[ScreenState, OcrResult]:
+        """Stage 1 preflight: verify iPhone Mirroring can actually reach the iPhone before acting."""
+        deadline = time.monotonic() + 15.0
+        while True:
+            state, ocr = self._observe()
+            self._trace(f"connectivity_probe screen={state.value} items={len(ocr.items)}")
             if state == ScreenState.AUTH_REQUIRED:
                 raise SkillError(
                     "auth_required",
-                    "iPhone Mirroring cannot connect (authentication required, iPhone currently in use, or phone unreachable).",
-                    hint="Ensure your iPhone is locked, nearby, and iPhone Mirroring is authenticated, then retry.",
+                    "iPhone Mirroring requires authentication (Touch ID or Mac password).",
+                    hint="Authenticate iPhone Mirroring once (or enable automatic authentication in Settings) and retry.",
+                )
+            if state == ScreenState.PHONE_UNREACHABLE:
+                raise SkillError(
+                    "phone_unreachable",
+                    "iPhone Mirroring cannot reach your iPhone (connection timed out, phone out of range, or phone currently in use).",
+                    hint="Bring your iPhone near this Mac, ensure it is locked with Wi-Fi and Bluetooth enabled, and retry.",
                 )
             if state != ScreenState.CONNECTING:
                 return state, ocr
             if time.monotonic() >= deadline:
                 raise SkillError(
-                    "auth_required",
-                    "Timed out waiting for iPhone Mirroring to connect.",
-                    hint="Ensure your iPhone is nearby, locked, and paired with iPhone Mirroring.",
+                    "phone_unreachable",
+                    "Timed out waiting for iPhone Mirroring to connect to your iPhone.",
+                    hint="Bring your iPhone near this Mac, ensure it is locked with Wi-Fi and Bluetooth enabled, and retry.",
                 )
             self._sleep(0.6)
 
@@ -289,10 +312,9 @@ class AntFortuneStateMachine:
 
         for _ in range(8):
             self._sleep(0.8)
-            ocr = self._session.snapshot_ocr()
+            state, ocr = self._observe()
             if self._dismiss_known_modals(ocr):
                 continue
-            state = detect_screen(ocr)
             if state in (
                 ScreenState.ANT_FORTUNE_HOME,
                 ScreenState.ANT_FORTUNE_SUBPAGE,
@@ -320,10 +342,9 @@ class AntFortuneStateMachine:
                 self._trace(f"exiting Ant Fortune subpage via ({close_x:.1f}, {close_y:.1f})")
                 self._session.click(close_x, close_y)
                 self._sleep(0.8)
-                ocr = self._session.snapshot_ocr()
+                state, ocr = self._observe()
                 if self._dismiss_known_modals(ocr):
-                    ocr = self._session.snapshot_ocr()
-                state = detect_screen(ocr)
+                    state, ocr = self._observe()
                 if state in (
                     ScreenState.ANT_FORTUNE_HOME,
                     ScreenState.MA_XIAOCAI_FRESH,
@@ -512,7 +533,7 @@ class AntFortuneStateMachine:
         welcome_polls = 0
 
         while time.monotonic() < deadline:
-            ocr = self._session.snapshot_ocr()
+            _, ocr = self._observe()
             full = ocr.full_text()
 
             # Dismiss accidental modal sheets (e.g. 服务提示)
