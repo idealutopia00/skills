@@ -6,24 +6,6 @@ from typing import Sequence
 
 from models import OutputFormat, QueryResult, QuerySpec, SkillError
 
-PRESETS: dict[str, QuerySpec] = {
-    "summary": QuerySpec(
-        label="summary",
-        prompt="用要点汇总我的总资产、昨日收益和累计收益",
-        input_ascii="wodezongzichan he zuorishouyi",
-    ),
-    "holdings": QuerySpec(
-        label="holdings",
-        prompt="按类型列出我当前所有持仓明细、持仓金额、昨日收益和累计收益率",
-        input_ascii="wode suoyou chicang mingxi",
-    ),
-    "trades": QuerySpec(
-        label="trades",
-        prompt="列出我当日和近期的买入卖出交易记录明细",
-        input_ascii="jinqi mairu maichu jilu",
-    ),
-}
-
 # Read-only informational contexts where mentioning buy/sell/redeem refers to historical records or analysis
 _READ_ONLY_CONTEXT_PATTERN = re.compile(
     r"(记录|明细|历史|账单|流水|列表|清单|汇总|统计|回顾|成本|均价|价格|时间|状态|进度|结果|数据|情况|笔数|多少|哪些|哪几笔|什么|有没有|是否|why|history|record|records|log|logs|detail|details|list|summary|status|cost)",
@@ -79,25 +61,17 @@ def validate_read_only(prompt: str) -> None:
             )
 
 
-def plan_queries(presets: Sequence[str], custom_queries: Sequence[str]) -> list[QuerySpec]:
+def plan_queries(queries: Sequence[str]) -> list[QuerySpec]:
+    if not queries:
+        raise SkillError(
+            "invalid_arguments",
+            "At least one --query prompt is required.",
+            hint="Pass one or more read-only questions via --query (e.g. --query '我的总资产和昨日收益').",
+        )
     planned: list[QuerySpec] = []
-    if not presets and not custom_queries:
-        planned.append(PRESETS["summary"])
-        return planned
-
-    for name in presets:
-        if name not in PRESETS:
-            valid = ", ".join(sorted(PRESETS))
-            raise SkillError(
-                "invalid_arguments",
-                f"Unknown preset '{name}'. Valid presets: {valid}.",
-            )
-        planned.append(PRESETS[name])
-
-    for raw in custom_queries:
+    for raw in queries:
         validate_read_only(raw)
-        planned.append(QuerySpec(label="custom", prompt=raw.strip()))
-
+        planned.append(QuerySpec(prompt=raw.strip()))
     return planned
 
 
@@ -110,11 +84,16 @@ def format_snapshots(results: Sequence[QueryResult], fmt: OutputFormat) -> str:
         )
 
     sections: list[str] = []
-    for item in results:
+    for idx, item in enumerate(results, start=1):
+        heading = (
+            f"## Ant Fortune Data Snapshot #{idx}"
+            if len(results) > 1
+            else "## Ant Fortune Data Snapshot"
+        )
         sections.append(
             "\n".join(
                 [
-                    f"## Ant Fortune Data Snapshot (`{item.label}`)",
+                    heading,
                     f"- **Retrieved at**: {item.retrieved_at}",
                     f"- **Prompt**: {item.prompt}",
                     f"- **Extraction**: `{item.extraction_method}`",

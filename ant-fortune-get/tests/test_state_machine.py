@@ -148,7 +148,7 @@ def test_state_machine_happy_path_navigates_and_copies_full_reply() -> None:
         sleep_fn=lambda _: None,
     )
 
-    results = machine.run_queries([QuerySpec(label="summary", prompt="总资产", input_ascii="zongzichan")])
+    results = machine.run_queries([QuerySpec(prompt="总资产")])
     assert len(results) == 1
     assert results[0].extraction_method == "clipboard"
     assert results[0].reply == full_md
@@ -169,7 +169,7 @@ def test_state_machine_raises_auth_required_without_clicking_through() -> None:
     )
 
     with pytest.raises(SkillError) as exc_info:
-        machine.run_queries([QuerySpec(label="summary", prompt="总资产", input_ascii="zongzichan")])
+        machine.run_queries([QuerySpec(prompt="总资产")])
     assert exc_info.value.code == "auth_required"
     assert not any(ev[0] == "click" for ev in session.events)
 
@@ -199,7 +199,7 @@ def test_state_machine_falls_back_to_ocr_when_copy_clipboard_stays_sentinel() ->
         sleep_fn=lambda _: None,
     )
 
-    results = machine.run_queries([QuerySpec(label="summary", prompt="总资产", input_ascii="zongzichan")])
+    results = machine.run_queries([QuerySpec(prompt="总资产")])
     assert len(results) == 1
     assert results[0].extraction_method == "ocr_fallback"
     assert "38,644.72" in results[0].reply
@@ -227,7 +227,7 @@ def test_state_machine_hard_aborts_on_forbidden_transaction_screen(tx_frame: Ocr
 
     with pytest.raises(SkillError) as exc_info:
         machine.run_queries(
-            [QuerySpec(label="summary", prompt="总资产", input_ascii="wodezongzichan")]
+            [QuerySpec(prompt="总资产")]
         )
     assert exc_info.value.code == "read_only_blocked"
     assert not any(ev[0] in ("click", "invoke_menu", "type_ascii_keys", "press_key") for ev in session.events)
@@ -256,7 +256,7 @@ def test_state_machine_fails_fast_with_phone_unreachable_when_mirroring_cannot_r
 
     with pytest.raises(SkillError) as exc_info:
         machine.run_queries(
-            [QuerySpec(label="summary", prompt="总资产", input_ascii="wodezongzichan")]
+            [QuerySpec(prompt="总资产")]
         )
     assert exc_info.value.code == "phone_unreachable"
     # Must abort immediately without clicking or invoking Spotlight
@@ -281,7 +281,7 @@ def test_state_machine_raises_reply_timeout_when_streaming_never_finishes() -> N
     )
 
     with pytest.raises(SkillError) as exc_info:
-        machine.run_queries([QuerySpec(label="summary", prompt="总资产", input_ascii="zongzichan")])
+        machine.run_queries([QuerySpec(prompt="总资产")])
     assert exc_info.value.code == "reply_timeout"
 
 
@@ -317,7 +317,7 @@ def test_state_machine_resets_stale_chat_entered_from_home_before_asking() -> No
         sleep_fn=lambda _: None,
     )
 
-    results = machine.run_queries([QuerySpec(label="summary", prompt="总资产", input_ascii="zongzichan")])
+    results = machine.run_queries([QuerySpec(prompt="总资产")])
     assert results[0].reply == "干净新对话结果"
 
 
@@ -363,7 +363,7 @@ def test_state_machine_clicks_send_on_noisy_ocr_prompt_text() -> None:
     )
 
     results = machine.run_queries(
-        [QuerySpec(label="summary", prompt="总资产", input_ascii="wodezongzichan he zuorishouyi")]
+        [QuerySpec(prompt="总资产")]
     )
     assert results[0].reply == "精准点发送后的完整汇总"
     # Verify send button was clicked at the exact y-row of the typed text (1008.6)
@@ -400,7 +400,7 @@ def test_state_machine_escapes_subpage_back_to_ant_fortune_home() -> None:
     )
 
     results = machine.run_queries(
-        [QuerySpec(label="summary", prompt="总资产", input_ascii="wodezongzichan")]
+        [QuerySpec(prompt="总资产")]
     )
     assert results[0].reply == "子页面返回后成功获取"
     assert not any(ev[0] == "invoke_menu" for ev in session.events)
@@ -431,7 +431,7 @@ def test_state_machine_dismisses_service_tip_modal_over_ma_xiaocai() -> None:
     )
 
     results = machine.run_queries(
-        [QuerySpec(label="summary", prompt="总资产", input_ascii="wodezongzichan")]
+        [QuerySpec(prompt="总资产")]
     )
     assert results[0].reply == "弹窗关闭后正常回复"
     assert ("click", (194.0, 720.0)) in session.events
@@ -464,7 +464,7 @@ def test_state_machine_does_not_treat_welcome_screen_as_completed_reply() -> Non
     )
 
     results = machine.run_queries(
-        [QuerySpec(label="summary", prompt="总资产", input_ascii="wodezongzichan")]
+        [QuerySpec(prompt="总资产")]
     )
     assert results[0].reply == "完整汇总回复"
     assert results[0].extraction_method == "clipboard"
@@ -497,7 +497,7 @@ def test_state_machine_waits_through_blank_connecting_frames() -> None:
         sleep_fn=lambda _: None,
     )
 
-    results = machine.run_queries([QuerySpec(label="summary", prompt="总资产", input_ascii="zongzichan")])
+    results = machine.run_queries([QuerySpec(prompt="总资产")])
     assert results[0].reply == "Connected after blank frame"
     assert not any(ev[0] == "invoke_menu" for ev in session.events)
 
@@ -538,8 +538,8 @@ def test_state_machine_reuses_session_for_multiple_queries() -> None:
 
     results = machine.run_queries(
         [
-            QuerySpec(label="summary", prompt="总资产", input_ascii="zongzichan"),
-            QuerySpec(label="holdings", prompt="持仓", input_ascii="chicang"),
+            QuerySpec(prompt="总资产"),
+            QuerySpec(prompt="持仓"),
         ]
     )
     assert [r.reply for r in results] == ["Summary reply", "Holdings reply"]

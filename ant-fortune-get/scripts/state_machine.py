@@ -434,7 +434,7 @@ class AntFortuneStateMachine:
         return max(matches, key=lambda item: item.cy)
 
     def _submit_query(self, query: QuerySpec, ocr: OcrResult) -> None:
-        ascii_prompt = query.input_ascii or to_ascii_input(query.prompt)
+        ascii_prompt = to_ascii_input(query.prompt)
         if not ascii_prompt:
             raise SkillError("invalid_arguments", "Prompt could not be converted to ASCII input.")
 
@@ -653,7 +653,6 @@ class AntFortuneStateMachine:
             reply_text, method = self._extract_reply(done_ocr)
             results.append(
                 QueryResult(
-                    label=query.label,
                     prompt=query.prompt,
                     reply=reply_text,
                     extraction_method=method,

@@ -21,14 +21,11 @@ OutputFormat = Literal["markdown", "json"]
 
 @dataclass(frozen=True)
 class QuerySpec:
-    label: str
     prompt: str
-    input_ascii: str | None = None
 
 
 @dataclass(frozen=True)
 class QueryResult:
-    label: str
     prompt: str
     reply: str
     extraction_method: ExtractionMethod

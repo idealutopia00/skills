@@ -11,7 +11,26 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 
-def test_default_cli_runs_summary_preset_and_returns_markdown_snapshot(
+def test_cli_requires_at_least_one_query(capsys: pytest.CaptureFixture[str]) -> None:
+    from ant_fortune_get import run_cli
+    from models import QueryResult, QuerySpec
+
+    executor_called = False
+
+    def fake_executor(queries: list[QuerySpec]) -> list[QueryResult]:
+        nonlocal executor_called
+        executor_called = True
+        return []
+
+    code = run_cli(["--format", "json"], executor=fake_executor)
+    assert code == 1
+    assert executor_called is False
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "invalid_arguments"
+
+
+def test_single_query_returns_markdown_snapshot_without_persisting_to_disk(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     from ant_fortune_get import run_cli
@@ -23,28 +42,25 @@ def test_default_cli_runs_summary_preset_and_returns_markdown_snapshot(
         seen_queries.extend(queries)
         return [
             QueryResult(
-                label=q.label,
                 prompt=q.prompt,
-                reply="总持仓金额：38,644.72 元\n昨日收益：+60.56 元",
+                reply="总持仓金额：38,753.42 元\n昨日收益：+60.56 元",
                 extraction_method="clipboard",
-                retrieved_at="2026-12-02T18:30:00+08:00",
+                retrieved_at="2026-12-02T21:10:00+08:00",
             )
             for q in queries
         ]
 
-    code = run_cli([], executor=fake_executor)
+    code = run_cli(["--query", "我的总资产和昨日收益"], executor=fake_executor)
     assert code == 0
-    assert [q.label for q in seen_queries] == ["summary"]
+    assert [q.prompt for q in seen_queries] == ["我的总资产和昨日收益"]
 
     out = capsys.readouterr().out
-    assert "summary" in out
-    assert "38,644.72" in out
+    assert "38,753.42" in out
     assert "clipboard" in out
-    # Nothing persisted to disk by default
     assert list(tmp_path.iterdir()) == []
 
 
-def test_multiple_presets_and_custom_query_in_single_run(
+def test_multiple_queries_run_in_single_session_and_output_json(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from ant_fortune_get import run_cli
@@ -56,29 +72,35 @@ def test_multiple_presets_and_custom_query_in_single_run(
         seen_queries.extend(queries)
         return [
             QueryResult(
-                label=q.label,
                 prompt=q.prompt,
-                reply=f"reply-for-{q.label}",
+                reply=f"reply:{q.prompt}",
                 extraction_method="clipboard",
-                retrieved_at="2026-12-02T18:30:00+08:00",
+                retrieved_at="2026-12-02T21:10:00+08:00",
             )
             for q in queries
         ]
 
     code = run_cli(
-        ["--preset", "summary", "--preset", "holdings", "--query", "黄金宝昨日收益是多少", "--format", "json"],
+        [
+            "--query",
+            "我的总资产和昨日收益",
+            "--query",
+            "列出我所有持仓明细",
+            "--query",
+            "查询我当日买入卖出交易记录",
+            "--format",
+            "json",
+        ],
         executor=fake_executor,
     )
     assert code == 0
-    assert [q.label for q in seen_queries] == ["summary", "holdings", "custom"]
-    assert seen_queries[2].prompt == "黄金宝昨日收益是多少"
+    assert len(seen_queries) == 3
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
     assert len(payload["snapshots"]) == 3
-    assert payload["snapshots"][0]["label"] == "summary"
-    assert payload["snapshots"][1]["label"] == "holdings"
-    assert payload["snapshots"][2]["reply"] == "reply-for-custom"
+    assert payload["snapshots"][0]["prompt"] == "我的总资产和昨日收益"
+    assert payload["snapshots"][2]["reply"] == "reply:查询我当日买入卖出交易记录"
 
 
 @pytest.mark.parametrize(
@@ -144,11 +166,10 @@ def test_read_only_guardrail_allows_informational_queries(
         called = True
         return [
             QueryResult(
-                label=q.label,
                 prompt=q.prompt,
                 reply="ok",
                 extraction_method="clipboard",
-                retrieved_at="2026-12-02T18:30:00+08:00",
+                retrieved_at="2026-12-02T21:10:00+08:00",
             )
             for q in queries
         ]
@@ -167,20 +188,19 @@ def test_out_flag_persists_snapshot_only_when_explicitly_requested(tmp_path: Pat
     def fake_executor(queries: list[QuerySpec]) -> list[QueryResult]:
         return [
             QueryResult(
-                label=q.label,
                 prompt=q.prompt,
-                reply="总持仓金额：38,644.72 元",
+                reply="总持仓金额：38,753.42 元",
                 extraction_method="clipboard",
-                retrieved_at="2026-12-02T18:30:00+08:00",
+                retrieved_at="2026-12-02T21:10:00+08:00",
             )
             for q in queries
         ]
 
-    code = run_cli(["--preset", "summary", "--out", str(out_file)], executor=fake_executor)
+    code = run_cli(["--query", "我的总资产", "--out", str(out_file)], executor=fake_executor)
     assert code == 0
     assert out_file.exists()
     content = out_file.read_text(encoding="utf-8")
-    assert "38,644.72" in content
+    assert "38,753.42" in content
 
 
 def test_unexpected_runtime_error_is_returned_as_structured_json_error(
@@ -192,7 +212,7 @@ def test_unexpected_runtime_error_is_returned_as_structured_json_error(
     def crashing_executor(queries: list[QuerySpec]) -> list[QueryResult]:
         raise RuntimeError("daemon disconnected")
 
-    code = run_cli(["--preset", "summary", "--format", "json"], executor=crashing_executor)
+    code = run_cli(["--query", "我的总资产", "--format", "json"], executor=crashing_executor)
     assert code == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False

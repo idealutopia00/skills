@@ -10,7 +10,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from guardrail import PRESETS, format_error, format_snapshots, plan_queries
+from guardrail import format_error, format_snapshots, plan_queries
 from models import OutputFormat, QueryResult, QuerySpec, SkillError
 
 QueryExecutor = Callable[[list[QuerySpec]], list[QueryResult]]
@@ -19,20 +19,14 @@ QueryExecutor = Callable[[list[QuerySpec]], list[QueryResult]]
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ant-fortune-get",
-        description="Retrieve personal Ant Fortune data from Ma Xiaocai via implicit iPhone Mirroring.",
-    )
-    parser.add_argument(
-        "--preset",
-        action="append",
-        default=[],
-        choices=sorted(PRESETS.keys()),
-        help="Named read-only Query Preset (repeatable; defaults to 'summary' if omitted).",
+        description="Forward agent-generated read-only queries to Ma Xiaocai in Ant Fortune via implicit iPhone Mirroring.",
     )
     parser.add_argument(
         "--query",
+        "-q",
         action="append",
         default=[],
-        help="Custom read-only question to forward to Ma Xiaocai (repeatable).",
+        help="Read-only question to send to Ma Xiaocai (repeatable; runs sequentially in one session).",
     )
     parser.add_argument(
         "--format",
@@ -103,7 +97,7 @@ def run_cli(
     fmt: OutputFormat = args.output_format
 
     try:
-        queries = plan_queries(args.preset, args.query)
+        queries = plan_queries(args.query)
         if executor is not None:
             results = executor(queries)
         else:

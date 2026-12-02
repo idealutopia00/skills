@@ -1,36 +1,46 @@
 ---
 name: ant-fortune-get
-description: Fetch personal Ant Fortune (蚂蚁财富) financial data—asset summary, holdings breakdown, or a read-only custom question—by querying Ma Xiaocai (蚂小财) through an implicit background iPhone Mirroring session. Use when the user asks to check their Ant Fortune assets, daily P&L, fund holdings, or ask Ma Xiaocai a read-only question.
+description: Fetch personal Ant Fortune (蚂蚁财富) financial data by interpreting the user's intent into concise read-only prompt(s) and querying Ma Xiaocai (蚂小财) through an implicit background iPhone Mirroring session. Use when the user asks to check their Ant Fortune assets, daily P&L, fund holdings, trade records, or any read-only personal account question.
 ---
 
 # ant-fortune-get
 
-Retrieve a **Data Snapshot** from **Ma Xiaocai** inside **Ant Fortune** in a single local command—zero LLM vision tokens, zero-flicker background execution (no virtual display creation, session cursor overlay hidden), automatic clipboard restore, and graceful session teardown.
+Act as an intent-to-query relay for **Ma Xiaocai** inside **Ant Fortune**. You parse the user's request into concise read-only prompt(s); the bundled local script executes the entire iPhone Mirroring round-trip implicitly (0 LLM vision tokens, zero monitor flicker, automatic clipboard restore, graceful teardown) and returns the copied reply.
 
-## Run
+## 1. Parse intent into concise prompt(s)
 
-Resolve this skill's directory and run the bundled script directly:
+Before running the script, translate the user's request into 1–3 focused, read-only Chinese prompt(s):
+
+- **Keep each prompt short (8–15 Chinese characters)** so background ASCII Pinyin entry stays fast and single-line (e.g., `"我的总资产和昨日收益"`, `"列出我所有持仓明细"`, `"今日买入卖出交易记录"`).
+- **Split distinct intents** into separate `--query` flags so one **iPhone Mirroring Session** answers all of them sequentially in clean turns.
+- **Include 6-digit fund codes** whenever the user names a specific fund and the code is known.
+- **No explicit question given**: default to `--query "我的总资产和昨日收益"`.
+- **Transactional intent**: refuse immediately without running the script.
+
+## 2. Run the relay script
+
+Resolve this skill's directory and run `scripts/ant_fortune_get.py`:
 
 ```bash
-# Default asset summary (总资产 / 昨日收益 / 累计收益)
-python3 scripts/ant_fortune_get.py
+# Single query
+python3 scripts/ant_fortune_get.py --query "我的总资产和昨日收益"
 
-# Holdings or trade history presets (repeatable in one session)
-python3 scripts/ant_fortune_get.py --preset summary --preset holdings --preset trades
+# Multiple queries in one iPhone Mirroring session
+python3 scripts/ant_fortune_get.py --query "我的总资产和昨日收益" --query "列出我所有持仓明细"
 
-# Custom read-only question (including querying buy/sell trade records)
-python3 scripts/ant_fortune_get.py --query "查询我当日的买入卖出交易记录明细"
+# Historical/today's buy & sell records (read-only)
+python3 scripts/ant_fortune_get.py --query "今日买入卖出交易记录明细"
 
 # Machine-readable JSON output
-python3 scripts/ant_fortune_get.py --preset summary --format json
+python3 scripts/ant_fortune_get.py --query "列出我所有持仓明细" --format json
 ```
 
 Run `python3 scripts/ant_fortune_get.py --help` for optional flags (`--out`, `--timeout`, `--keep-session`, `--debug-trace`).
 
 ## Guardrails
 
-- **Strict scope — Ma Xiaocai home chat only**: This skill may **only** obtain data by conversing with **Ma Xiaocai** (蚂小财) from the **Ant Fortune** home screen. Never navigate into other Ant Fortune tabs/sections (基金/股票/自选/社区/我的/交易页) to scrape, browse, or act, even during fallback troubleshooting.
-- **Strictly read-only**: Only informational asset/holdings/returns queries are allowed. Both query validation and live screen checks abort immediately with `read_only_blocked` if transactional intent or any buy/sell/redeem/payment screen is detected.
+- **Strict scope — Ma Xiaocai home chat only**: Obtain data exclusively by conversing with **Ma Xiaocai** (蚂小财) from the **Ant Fortune** home screen. Never navigate into other Ant Fortune tabs/sections (基金/股票/自选/社区/我的/交易页) to scrape, browse, or act, even during troubleshooting.
+- **Strictly read-only**: Only informational queries (assets, holdings, returns, historical/today's buy & sell records) are permitted. Both query validation and live screen checks abort immediately with `read_only_blocked` if transactional execution intent or any buy/sell/redeem/payment screen is detected.
 - **Implicit execution**: Let the script handle background launching, Stage Manager window expansion, clipboard restore, and graceful cleanup. Keep the user's active window untouched; never run `open -a "iPhone Mirroring"` or pass foreground flags unless the user explicitly approves.
 - **Privacy**: Return the **Data Snapshot** directly in your response. Persist to disk with `--out` only when the user asks to save it.
 
@@ -45,7 +55,7 @@ When the script exits non-zero, read its `[ant-fortune-get:<code>]` error and ac
 | `auth_required` | Ask the user to unlock/authenticate iPhone Mirroring once (or enable automatic authentication in iPhone Mirroring Settings), then re-run. |
 | `read_only_blocked` | Inform the user this skill is strictly read-only and refuse the transactional request. |
 | `background_unavailable` | Stop and report the macOS background restriction; ask the user before taking any foreground action. |
-| `reply_timeout` / `ui_navigation_failed` / `app_not_found` | Re-run once with `--debug-trace`; if it still fails, inspect the stage trace and ask the user before escalating to interactive `cua-driver` debugging. |
+| `reply_timeout` / `ui_navigation_failed` / `app_not_found` | Re-run once with `--debug-trace`; if it still fails, inspect the stage trace and ask the user before escalating. |
 
 ## Completion criterion
 
