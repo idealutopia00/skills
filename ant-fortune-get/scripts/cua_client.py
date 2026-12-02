@@ -83,12 +83,13 @@ class SubprocessCuaDriver:
             return {"raw": raw_out}
 
 
-def _find_secondary_display_origin() -> tuple[float, float] | None:
-    """Return a top-left desktop coordinate on an existing secondary physical display, if any.
+def _find_secondary_display_origins() -> list[tuple[float, float]]:
+    """Return candidate top-left desktop coordinates on all existing secondary physical displays.
 
-    Moving a Stage-Manager-collapsed window onto an existing secondary display expands it
-    without creating a virtual display (avoiding macOS display-topology flicker).
+    Trying each existing secondary display avoids creating a virtual display (no macOS display
+    flicker) and bypasses displays where Stage Manager immediately collapses background windows.
     """
+    origins: list[tuple[float, float]] = []
     try:
         proc = subprocess.run(
             [
@@ -101,7 +102,7 @@ def _find_secondary_display_origin() -> tuple[float, float] | None:
                     "for s in NSScreen.screens.dropFirst() { "
                     "let f = s.frame; "
                     "let topY = primaryH - (f.origin.y + f.size.height); "
-                    "print(Int(f.origin.x + min(300, max(120, f.size.width * 0.25))), Int(topY + 120)); break }"
+                    "print(Int(f.origin.x + min(300, max(120, f.size.width * 0.25))), Int(topY + 120)) }"
                 ),
             ],
             capture_output=True,
@@ -109,13 +110,14 @@ def _find_secondary_display_origin() -> tuple[float, float] | None:
             timeout=5,
             check=False,
         )
-        if proc.returncode == 0 and proc.stdout.strip():
-            parts = proc.stdout.strip().split()
-            if len(parts) == 2:
-                return (float(parts[0]), float(parts[1]))
+        if proc.returncode == 0:
+            for line in proc.stdout.strip().splitlines():
+                parts = line.split()
+                if len(parts) == 2:
+                    origins.append((float(parts[0]), float(parts[1])))
     except Exception:
         pass
-    return None
+    return origins
 
 
 @dataclass
@@ -434,9 +436,7 @@ class ImplicitSessionGuard:
             self._window_id = window.window_id
 
             if window.width < 150 or window.height < 300:
-                secondary_origin = _find_secondary_display_origin()
-                if secondary_origin is not None:
-                    sx, sy = secondary_origin
+                for sx, sy in _find_secondary_display_origins():
                     try:
                         self._driver.call(
                             "set_window_frame",
@@ -450,14 +450,24 @@ class ImplicitSessionGuard:
                                 "session": self._session_id,
                             },
                         )
-                        window.width = 388
-                        window.height = 853
-                        self._trace(
-                            f"expanded Stage-Manager-collapsed window onto secondary display ({sx:.0f}, {sy:.0f})"
+                        time.sleep(0.5)
+                        listed = self._driver.call(
+                            "list_windows",
+                            {"pid": window.pid, "session": self._session_id},
                         )
-                        time.sleep(0.6)
+                        updated = _select_mirror_window(list(listed.get("windows") or []), window.pid)
+                        if updated is not None and updated.width >= 200 and updated.height >= 400:
+                            window.width = updated.width
+                            window.height = updated.height
+                            self._trace(
+                                f"expanded Stage-Manager-collapsed window onto secondary display ({sx:.0f}, {sy:.0f}) -> {window.width}x{window.height}"
+                            )
+                            break
+                        self._trace(
+                            f"display ({sx:.0f}, {sy:.0f}) re-collapsed window; trying next display"
+                        )
                     except Exception as exc:
-                        self._trace(f"secondary display expansion skipped: {exc}")
+                        self._trace(f"secondary display ({sx:.0f}, {sy:.0f}) skipped: {exc}")
 
             session = MirrorSession(
                 driver=self._driver,
