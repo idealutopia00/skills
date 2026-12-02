@@ -53,6 +53,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Keep the iPhone Mirroring session open after completion instead of tearing it down.",
     )
     parser.add_argument(
+        "--no-virtual-display",
+        action="store_true",
+        help="Run iPhone Mirroring on an existing physical display instead of isolating it on a temporary virtual display.",
+    )
+    parser.add_argument(
         "--debug-trace",
         action="store_true",
         help="Emit non-sensitive stage timings to stderr.",
@@ -65,6 +70,7 @@ def _default_executor(
     *,
     timeout_s: float,
     keep_session: bool,
+    use_virtual_display: bool,
     debug_trace: bool,
 ) -> list[QueryResult]:
     from cua_client import ImplicitSessionGuard, SubprocessCuaDriver
@@ -75,6 +81,7 @@ def _default_executor(
     guard = ImplicitSessionGuard(
         driver=driver,
         ocr_fn=run_ocr,
+        use_virtual_display=use_virtual_display,
         keep_session=keep_session,
         debug_trace=debug_trace,
     )
@@ -105,6 +112,7 @@ def run_cli(
                 queries,
                 timeout_s=float(args.timeout),
                 keep_session=bool(args.keep_session),
+                use_virtual_display=not bool(args.no_virtual_display),
                 debug_trace=bool(args.debug_trace),
             )
     except SkillError as err:

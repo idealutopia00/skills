@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -81,6 +82,176 @@ class SubprocessCuaDriver:
             return parsed
         except json.JSONDecodeError:
             return {"raw": raw_out}
+
+
+@dataclass(frozen=True)
+class DisplayRect:
+    display_id: int
+    x: float
+    y: float
+    width: float
+    height: float
+    is_main: bool = False
+
+
+class _CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class _CGSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+class _CGRect(ctypes.Structure):
+    _fields_ = [("origin", _CGPoint), ("size", _CGSize)]
+
+
+def _load_coregraphics() -> ctypes.CDLL | None:
+    try:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGGetActiveDisplayList.argtypes = [
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        cg.CGGetActiveDisplayList.restype = ctypes.c_int32
+        cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayBounds.restype = _CGRect
+        cg.CGDisplayIsMain.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayIsMain.restype = ctypes.c_uint32
+        cg.CGBeginDisplayConfiguration.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+        cg.CGBeginDisplayConfiguration.restype = ctypes.c_int32
+        cg.CGConfigureDisplayOrigin.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+        ]
+        cg.CGConfigureDisplayOrigin.restype = ctypes.c_int32
+        cg.CGCompleteDisplayConfiguration.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        cg.CGCompleteDisplayConfiguration.restype = ctypes.c_int32
+        cg.CGCancelDisplayConfiguration.argtypes = [ctypes.c_void_p]
+        cg.CGCancelDisplayConfiguration.restype = ctypes.c_int32
+        return cg
+    except Exception:
+        return None
+
+
+def _list_active_displays() -> list[DisplayRect]:
+    cg = _load_coregraphics()
+    if cg is None:
+        return []
+    count = ctypes.c_uint32(0)
+    if cg.CGGetActiveDisplayList(0, None, ctypes.byref(count)) != 0 or count.value == 0:
+        return []
+    ids = (ctypes.c_uint32 * count.value)()
+    if cg.CGGetActiveDisplayList(count.value, ids, ctypes.byref(count)) != 0:
+        return []
+    result: list[DisplayRect] = []
+    for raw_id in ids[: count.value]:
+        did = int(raw_id)
+        bounds = cg.CGDisplayBounds(did)
+        result.append(
+            DisplayRect(
+                display_id=did,
+                x=float(bounds.origin.x),
+                y=float(bounds.origin.y),
+                width=float(bounds.size.width),
+                height=float(bounds.size.height),
+                is_main=bool(cg.CGDisplayIsMain(did)),
+            )
+        )
+    return result
+
+
+def _rects_overlap(
+    ax: float,
+    ay: float,
+    aw: float,
+    ah: float,
+    bx: float,
+    by: float,
+    bw: float,
+    bh: float,
+) -> bool:
+    return ax < (bx + bw) and (ax + aw) > bx and ay < (by + bh) and (ay + ah) > by
+
+
+def compute_virtual_display_corner(
+    physical_displays: list[DisplayRect],
+    virt_width: float,
+    virt_height: float,
+    corner_touch_px: int = 16,
+) -> tuple[int, int]:
+    """Pick an unobtrusive outer corner for a temporary virtual display with zero overlap.
+
+    Prefers the bottom-right corner of the main display (touching only `corner_touch_px`
+    so normal mouse travel between left/top/main physical monitors is completely unaffected),
+    and falls back to the outer bottom-right corner of the rightmost physical display.
+    """
+    if not physical_displays:
+        return 1920, 0
+
+    main = next((d for d in physical_displays if d.is_main), physical_displays[0])
+    rightmost = max(physical_displays, key=lambda d: d.x + d.width)
+    candidates = [
+        (int(round(main.x + main.width)), int(round(main.y + main.height - corner_touch_px))),
+        (int(round(rightmost.x + rightmost.width)), int(round(rightmost.y + rightmost.height - corner_touch_px))),
+        (int(round(rightmost.x + rightmost.width)), int(round(rightmost.y))),
+    ]
+    for cx, cy in candidates:
+        if not any(
+            _rects_overlap(cx, cy, virt_width, virt_height, d.x, d.y, d.width, d.height)
+            for d in physical_displays
+        ):
+            return cx, cy
+    return int(round(rightmost.x + rightmost.width)), int(round(rightmost.y))
+
+
+def reposition_virtual_display_to_corner(
+    physical_before: list[DisplayRect],
+    virtual_display_id: int,
+    virt_width: float,
+    virt_height: float,
+) -> tuple[float, float] | None:
+    """Move a newly created virtual display to an unobtrusive outer corner while restoring physical displays."""
+    if not physical_before:
+        return None
+    cg = _load_coregraphics()
+    if cg is None:
+        return None
+    after = _list_active_displays()
+    before_ids = {d.display_id for d in physical_before}
+    target_id = virtual_display_id
+    if not any(d.display_id == target_id for d in after):
+        new_ids = [d.display_id for d in after if d.display_id not in before_ids]
+        if len(new_ids) != 1:
+            return None
+        target_id = new_ids[0]
+
+    tx, ty = compute_virtual_display_corner(physical_before, virt_width, virt_height)
+    config = ctypes.c_void_p()
+    if cg.CGBeginDisplayConfiguration(ctypes.byref(config)) != 0:
+        return None
+    try:
+        for phys in physical_before:
+            cg.CGConfigureDisplayOrigin(
+                config,
+                phys.display_id,
+                int(round(phys.x)),
+                int(round(phys.y)),
+            )
+        cg.CGConfigureDisplayOrigin(config, target_id, tx, ty)
+        # kCGConfigureForSession = 1 (never modifies user's permanent display preferences)
+        if cg.CGCompleteDisplayConfiguration(config, 1) != 0:
+            cg.CGCancelDisplayConfiguration(config)
+            return None
+    except Exception:
+        cg.CGCancelDisplayConfiguration(config)
+        return None
+
+    updated = cg.CGDisplayBounds(target_id)
+    return float(updated.origin.x), float(updated.origin.y)
 
 
 def _find_secondary_display_origins() -> list[tuple[float, float]]:
@@ -262,6 +433,23 @@ class MirrorSession:
             },
         )
 
+    def scroll(
+        self,
+        x: float,
+        y: float,
+        direction: str = "down",
+        amount: int = 10,
+    ) -> dict[str, Any]:
+        return self._window_call(
+            "scroll",
+            {
+                "x": round(x, 1),
+                "y": round(y, 1),
+                "direction": direction,
+                "amount": amount,
+            },
+        )
+
     def press_key(self, key: str) -> dict[str, Any]:
         return self._window_call("press_key", {"key": key})
 
@@ -334,17 +522,22 @@ class ImplicitSessionGuard:
         *,
         driver: CuaDriverProtocol,
         ocr_fn: OcrFn,
+        use_virtual_display: bool = True,
+        reposition_virtual_display: bool = True,
         keep_session: bool = False,
         debug_trace: bool = False,
         window_wait_s: float = 12.0,
     ) -> None:
         self._driver = driver
         self._ocr_fn = ocr_fn
+        self._use_virtual_display = use_virtual_display
+        self._reposition_virtual_display = reposition_virtual_display
         self._keep_session = keep_session
         self._debug_trace = debug_trace
         self._window_wait_s = window_wait_s
 
         self._session_id = f"afg-{uuid.uuid4().hex[:8]}"
+        self._display_id: int | None = None
         self._pid: int | None = None
         self._window_id: int | None = None
         self._saved_clipboard: str | None = None
@@ -389,6 +582,84 @@ class ImplicitSessionGuard:
         except Exception:
             pass
 
+    def _create_virtual_display(self) -> tuple[float, float]:
+        physical_before = _list_active_displays() if self._reposition_virtual_display else []
+        virt_w, virt_h = 1440, 1440
+        try:
+            disp = self._driver.call(
+                "agent_display",
+                {
+                    "action": "create",
+                    "width": virt_w,
+                    "height": virt_h,
+                    "name": "Ant Fortune Offscreen",
+                    "session": self._session_id,
+                },
+            )
+        except Exception as exc:
+            raise SkillError(
+                "cua_unavailable",
+                f"Failed to create offscreen virtual display via Cua Driver: {exc}",
+                hint="Ensure Cua Driver supports `agent_display`, or pass `--no-virtual-display` to explicitly allow using a physical monitor.",
+            ) from exc
+
+        display_id = disp.get("display_id")
+        if display_id is None:
+            raise SkillError(
+                "cua_unavailable",
+                f"Cua Driver `agent_display` did not return a display_id: {disp}",
+                hint="Pass `--no-virtual-display` if you explicitly allow using a physical monitor.",
+            )
+        self._display_id = int(display_id)
+        origin_x = float(disp.get("x", 0.0))
+        origin_y = float(disp.get("y", 0.0))
+
+        if self._reposition_virtual_display and physical_before:
+            repositioned = reposition_virtual_display_to_corner(
+                physical_before,
+                self._display_id,
+                float(disp.get("width", virt_w)),
+                float(disp.get("height", virt_h)),
+            )
+            if repositioned is not None:
+                origin_x, origin_y = repositioned
+                self._trace(
+                    f"repositioned virtual display id={self._display_id} to outer corner ({origin_x:.0f}, {origin_y:.0f})"
+                )
+
+        vx = origin_x + 120.0
+        vy = origin_y + 60.0
+        self._trace(
+            f"created temporary virtual display id={self._display_id} "
+            f"origin=({origin_x:.0f}, {origin_y:.0f}) target=({vx:.0f}, {vy:.0f})"
+        )
+        return vx, vy
+
+    def _move_window_to_coords(self, window: WindowGeometry, target_x: float, target_y: float) -> bool:
+        self._driver.call(
+            "set_window_frame",
+            {
+                "pid": window.pid,
+                "window_id": window.window_id,
+                "x": target_x,
+                "y": target_y,
+                "width": 388,
+                "height": 853,
+                "session": self._session_id,
+            },
+        )
+        time.sleep(0.4)
+        listed = self._driver.call(
+            "list_windows",
+            {"pid": window.pid, "session": self._session_id},
+        )
+        updated = _select_mirror_window(list(listed.get("windows") or []), window.pid)
+        if updated is not None and updated.width >= 200 and updated.height >= 400:
+            window.width = updated.width
+            window.height = updated.height
+            return True
+        return False
+
     def __enter__(self) -> MirrorSession:
         self._preflight()
         self._driver.call("start_session", {"session": self._session_id})
@@ -403,6 +674,10 @@ class ImplicitSessionGuard:
             except Exception:
                 pass
             self._backup_clipboard()
+
+            virtual_origin: tuple[float, float] | None = None
+            if self._use_virtual_display:
+                virtual_origin = self._create_virtual_display()
 
             launch_res = self._driver.call(
                 "launch_app",
@@ -435,30 +710,25 @@ class ImplicitSessionGuard:
                 )
             self._window_id = window.window_id
 
-            if window.width < 150 or window.height < 300:
+            if virtual_origin is not None:
+                vx, vy = virtual_origin
+                try:
+                    moved = self._move_window_to_coords(window, vx, vy)
+                    if not moved:
+                        raise RuntimeError("window stayed collapsed after moving to virtual display")
+                    self._trace(
+                        f"isolated iPhone Mirroring window on virtual display ({vx:.0f}, {vy:.0f}) -> {window.width}x{window.height}"
+                    )
+                except Exception as exc:
+                    raise SkillError(
+                        "ui_navigation_failed",
+                        f"Failed to isolate iPhone Mirroring onto virtual display: {exc}",
+                        hint="Retry, or pass `--no-virtual-display` if you explicitly allow displaying iPhone Mirroring on a physical monitor.",
+                    ) from exc
+            elif window.width < 150 or window.height < 300:
                 for sx, sy in _find_secondary_display_origins():
                     try:
-                        self._driver.call(
-                            "set_window_frame",
-                            {
-                                "pid": window.pid,
-                                "window_id": window.window_id,
-                                "x": sx,
-                                "y": sy,
-                                "width": 388,
-                                "height": 853,
-                                "session": self._session_id,
-                            },
-                        )
-                        time.sleep(0.5)
-                        listed = self._driver.call(
-                            "list_windows",
-                            {"pid": window.pid, "session": self._session_id},
-                        )
-                        updated = _select_mirror_window(list(listed.get("windows") or []), window.pid)
-                        if updated is not None and updated.width >= 200 and updated.height >= 400:
-                            window.width = updated.width
-                            window.height = updated.height
+                        if self._move_window_to_coords(window, sx, sy):
                             self._trace(
                                 f"expanded Stage-Manager-collapsed window onto secondary display ({sx:.0f}, {sy:.0f}) -> {window.width}x{window.height}"
                             )
@@ -483,15 +753,10 @@ class ImplicitSessionGuard:
             raise
 
     def _ensure_crisp_window_size(self, session: MirrorSession) -> None:
-        """Ensure iPhone Mirroring is at Larger size so local OCR stays sharp."""
-        if session.width >= 360:
+        """Ensure iPhone Mirroring is large enough for sharp local OCR (especially 1:1 virtual displays)."""
+        min_width = 420 if self._display_id is not None else 360
+        if session.width >= min_width:
             return
-        for menu_path in (["显示", "实际大小"], ["View", "Actual Size"]):
-            try:
-                session.invoke_menu(menu_path)
-                break
-            except Exception:
-                continue
         for menu_path in (["显示", "放大"], ["View", "Larger"]):
             try:
                 session.invoke_menu(menu_path)
@@ -551,6 +816,19 @@ class ImplicitSessionGuard:
         self._restore_clipboard()
         if not self._keep_session and self._pid is not None:
             self._graceful_quit_mirroring()
+        if not self._keep_session and self._display_id is not None:
+            try:
+                self._driver.call(
+                    "agent_display",
+                    {
+                        "action": "remove",
+                        "display_id": self._display_id,
+                        "session": self._session_id,
+                    },
+                )
+            except Exception:
+                pass
+            self._display_id = None
         if self._session_started:
             try:
                 self._driver.call("end_session", {"session": self._session_id})

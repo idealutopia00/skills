@@ -480,7 +480,7 @@ class AntFortuneStateMachine:
             ),
             None,
         )
-        if attempt <= 1 and down_arrow is not None:
+        if down_arrow is not None:
             tx = self._session.width * 0.50
             self._trace(f"clicking OCR-detected ↓ button at ({tx:.1f}, {down_arrow.cy:.1f})")
             self._session.click(tx, down_arrow.cy)
@@ -495,6 +495,11 @@ class AntFortuneStateMachine:
             )
             self._trace(f"clicking scroll-to-bottom button at y={scroll_y:.1f}")
             self._session.click(self._session.width * 0.50, scroll_y)
+            return
+
+        if attempt in (1, 2):
+            self._trace(f"wheel-scrolling down to reveal reply footer (attempt={attempt})")
+            self._session.scroll(self._session.width * 0.50, self._session.height * 0.50, "down", 14)
             return
 
         self._trace(f"swiping up to reveal reply footer (attempt={attempt})")
@@ -513,6 +518,7 @@ class AntFortuneStateMachine:
         send_retries = 0
         resubmit_retries = 0
         welcome_polls = 0
+        saw_analysis_done = False
 
         while self._clock() < deadline:
             _, ocr = self._observe()
@@ -548,6 +554,9 @@ class AntFortuneStateMachine:
 
             is_streaming = any(m in full for m in _STREAMING_MARKERS)
             has_analysis_done = "已完成分析" in full
+            if has_analysis_done and not saw_analysis_done:
+                saw_analysis_done = True
+                scroll_attempts = 0
             body = _extract_ocr_reply(ocr)
             self._trace(
                 f"poll win={self._session.width}x{self._session.height} "
@@ -560,7 +569,8 @@ class AntFortuneStateMachine:
                 stable_polls = 0
                 last_text = body
 
-            if stable_polls >= 1 and len(body) >= 20 and not is_streaming and scroll_attempts < 4:
+            min_stable = 1 if (has_analysis_done or len(body) >= 60) else 3
+            if stable_polls >= min_stable and len(body) >= 20 and not is_streaming and scroll_attempts < 4:
                 self._scroll_reply_to_bottom(ocr, scroll_attempts)
                 scroll_attempts += 1
                 stable_polls = 0

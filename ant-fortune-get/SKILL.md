@@ -5,7 +5,7 @@ description: Fetch personal Ant Fortune (蚂蚁财富) financial data by interpr
 
 # ant-fortune-get
 
-Act as an intent-to-query relay for **Ma Xiaocai** inside **Ant Fortune**. You parse the user's request into concise read-only prompt(s); the bundled local script executes the entire iPhone Mirroring round-trip implicitly (0 LLM vision tokens, zero monitor flicker, automatic clipboard restore, graceful teardown) and returns the copied reply.
+Act as an intent-to-query relay for **Ma Xiaocai** inside **Ant Fortune**. You parse the user's request into concise read-only prompt(s); the bundled local script executes the entire iPhone Mirroring round-trip on a temporary offscreen virtual display (0 LLM vision tokens, zero physical-screen financial exposure, automatic clipboard restore, graceful teardown) and returns the copied reply.
 
 ## 1. Parse intent into concise prompt(s)
 
@@ -35,13 +35,13 @@ python3 scripts/ant_fortune_get.py --query "今日买入卖出交易记录明细
 python3 scripts/ant_fortune_get.py --query "列出我所有持仓明细" --format json
 ```
 
-Run `python3 scripts/ant_fortune_get.py --help` for optional flags (`--out`, `--timeout`, `--keep-session`, `--debug-trace`).
+Run `python3 scripts/ant_fortune_get.py --help` for optional flags (`--out`, `--timeout`, `--keep-session`, `--no-virtual-display`, `--debug-trace`).
 
 ## Guardrails
 
 - **Strict scope — Ma Xiaocai home chat only**: Obtain data exclusively by conversing with **Ma Xiaocai** (蚂小财) from the **Ant Fortune** home screen. Never navigate into other Ant Fortune tabs/sections (基金/股票/自选/社区/我的/交易页) to scrape, browse, or act, even during troubleshooting.
 - **Strictly read-only**: Only informational queries (assets, holdings, returns, historical/today's buy & sell records) are permitted. Both query validation and live screen checks abort immediately with `read_only_blocked` if transactional execution intent or any buy/sell/redeem/payment screen is detected.
-- **Implicit execution**: Let the script handle background launching, Stage Manager window expansion, clipboard restore, and graceful cleanup. Keep the user's active window untouched; never run `open -a "iPhone Mirroring"` or pass foreground flags unless the user explicitly approves.
+- **Implicit offscreen execution**: By default the script isolates `iPhone Mirroring` on a temporary Cua Driver virtual display placed at an unobtrusive outer corner of the user's monitor layout, quits `iPhone Mirroring` before removing the virtual display, and restores the clipboard. Keep the user's active window untouched; never run `open -a "iPhone Mirroring"` or pass `--no-virtual-display` unless the user explicitly approves.
 - **Privacy**: Return the **Data Snapshot** directly in your response. Persist to disk with `--out` only when the user asks to save it.
 
 ## Handle structured errors

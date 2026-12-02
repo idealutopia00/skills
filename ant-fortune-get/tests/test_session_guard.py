@@ -139,7 +139,12 @@ def test_session_guard_isolates_window_restores_clipboard_and_tears_down_on_erro
             items=[OcrItem("蚂小财", 1.0, 70, 105, 50, 18, 95, 114)],
         )
 
-    guard = ImplicitSessionGuard(driver=driver, ocr_fn=fake_ocr, keep_session=False)
+    guard = ImplicitSessionGuard(
+        driver=driver,
+        ocr_fn=fake_ocr,
+        keep_session=False,
+        reposition_virtual_display=False,
+    )
 
     with pytest.raises(RuntimeError, match="mid-run boom"):
         with guard as session:
@@ -159,17 +164,66 @@ def test_session_guard_isolates_window_restores_clipboard_and_tears_down_on_erro
     assert not captured_paths[0].exists()
 
     called_tools = [name for name, _ in driver.calls]
-    # Default mode must NOT create virtual displays (prevents macOS display flicker)
-    assert "agent_display" not in called_tools
+    # Default mode must isolate iPhone Mirroring on a temporary virtual display and remove it after quitting
+    create_idx = next(
+        i for i, (name, args) in enumerate(driver.calls)
+        if name == "agent_display" and args.get("action") == "create"
+    )
+    launch_idx = called_tools.index("launch_app")
+    move_idx = next(
+        i for i, (name, args) in enumerate(driver.calls)
+        if name == "set_window_frame" and args.get("x") == -1160.0 and args.get("y") == 60.0
+    )
+    quit_idx = next(
+        i for i, (name, args) in enumerate(driver.calls)
+        if name == "invoke_menu" and any("退出" in str(seg) for seg in (args.get("path") or []))
+    )
+    remove_idx = next(
+        i for i, (name, args) in enumerate(driver.calls)
+        if name == "agent_display" and args.get("action") == "remove" and args.get("display_id") == 9
+    )
+    assert create_idx < launch_idx < move_idx < quit_idx < remove_idx
     assert any(
         name == "set_agent_cursor_enabled" and args.get("enabled") is False
         for name, args in driver.calls
     )
-    assert any(
-        name == "invoke_menu" and any("退出" in str(seg) for seg in (args.get("path") or []))
-        for name, args in driver.calls
-    )
     assert "kill_app" not in called_tools
+    assert "end_session" in called_tools
+
+
+def test_session_guard_without_virtual_display_skips_agent_display() -> None:
+    from cua_client import ImplicitSessionGuard
+
+    driver = FakeCuaDriver()
+    guard = ImplicitSessionGuard(
+        driver=driver,
+        ocr_fn=lambda p: OcrResult(388, 853, []),
+        use_virtual_display=False,
+    )
+    with guard:
+        pass
+
+    called_tools = [name for name, _ in driver.calls]
+    assert "agent_display" not in called_tools
+
+
+def test_session_guard_aborts_if_virtual_display_creation_fails() -> None:
+    from cua_client import ImplicitSessionGuard
+
+    driver = FakeCuaDriver(virtual_display_ok=False)
+    guard = ImplicitSessionGuard(
+        driver=driver,
+        ocr_fn=lambda p: OcrResult(388, 853, []),
+        use_virtual_display=True,
+        reposition_virtual_display=False,
+    )
+    with pytest.raises(SkillError) as exc_info:
+        with guard:
+            pass
+
+    assert exc_info.value.code == "cua_unavailable"
+    called_tools = [name for name, _ in driver.calls]
+    assert "launch_app" not in called_tools
     assert "end_session" in called_tools
 
 
@@ -194,6 +248,7 @@ def test_session_guard_restores_clipboard_on_happy_path() -> None:
     guard = ImplicitSessionGuard(
         driver=driver,
         ocr_fn=lambda p: OcrResult(388, 853, []),
+        reposition_virtual_display=False,
     )
     with guard as session:
         session.write_clipboard("temporary-sentinel")
@@ -210,6 +265,7 @@ def test_session_guard_keep_session_preserves_mirroring_process() -> None:
         driver=driver,
         ocr_fn=lambda p: OcrResult(388, 853, []),
         keep_session=True,
+        reposition_virtual_display=False,
     )
     with guard:
         pass
@@ -229,10 +285,39 @@ def test_snapshot_ocr_deletes_temp_screenshot_even_when_ocr_raises() -> None:
         seen.append(path)
         raise RuntimeError("ocr decode error")
 
-    guard = ImplicitSessionGuard(driver=driver, ocr_fn=failing_ocr)
+    guard = ImplicitSessionGuard(
+        driver=driver,
+        ocr_fn=failing_ocr,
+        reposition_virtual_display=False,
+    )
     with guard as session:
         with pytest.raises(RuntimeError, match="ocr decode error"):
             session.snapshot_ocr()
 
     assert len(seen) == 1
     assert not seen[0].exists()
+
+
+def test_compute_virtual_display_corner_avoids_left_and_top_monitors() -> None:
+    from cua_client import DisplayRect, _rects_overlap, compute_virtual_display_corner
+
+    displays = [
+        DisplayRect(display_id=1, x=0, y=0, width=1728, height=1117, is_main=True),
+        DisplayRect(display_id=3, x=-1200, y=-1007, width=1200, height=1920, is_main=False),
+        DisplayRect(display_id=4, x=0, y=-1440, width=2560, height=1440, is_main=False),
+    ]
+    cx, cy = compute_virtual_display_corner(displays, 1440, 1440)
+    assert (cx, cy) == (1728, 1101)
+    assert not any(_rects_overlap(cx, cy, 1440, 1440, d.x, d.y, d.width, d.height) for d in displays)
+
+
+def test_compute_virtual_display_corner_falls_back_when_right_of_main_occupied() -> None:
+    from cua_client import DisplayRect, _rects_overlap, compute_virtual_display_corner
+
+    displays = [
+        DisplayRect(display_id=1, x=0, y=0, width=1728, height=1117, is_main=True),
+        DisplayRect(display_id=2, x=1728, y=0, width=1920, height=1200, is_main=False),
+    ]
+    cx, cy = compute_virtual_display_corner(displays, 1440, 1440)
+    assert cx == 3648
+    assert not any(_rects_overlap(cx, cy, 1440, 1440, d.x, d.y, d.width, d.height) for d in displays)
