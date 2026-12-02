@@ -260,13 +260,29 @@ class AntFortuneStateMachine:
             self._trace(f"clicking 蚂蚁财富 icon above ({ant_label.cx}, {ant_label.cy})")
             self._session.click(ant_label.cx, max(40.0, ant_label.cy - (self._session.height * 0.042)))
         else:
-            self._trace("typing mayicaifu in Spotlight")
-            self._session.type_ascii_keys("mayicaifu", press_return=False)
-            self._sleep(1.0)
+            search_box = next(
+                (item for item in ocr.items if "搜索" in item.text and item.cy > self._session.height * 0.78),
+                None,
+            )
+            click_xy = (
+                (search_box.cx, search_box.cy)
+                if search_box is not None
+                else (self._session.width * 0.45, self._session.height * 0.90)
+            )
+            self._trace(f"focusing Spotlight search box at ({click_xy[0]:.1f}, {click_xy[1]:.1f}) and typing mayicaifu")
+            self._session.type_ascii_keys("mayicaifu", click_before=click_xy, press_return=False)
+            self._sleep(1.1)
             _, ocr = self._observe()
             ant_label = ocr.find_first("蚂蚁财富", "蚂蚁财", "蚁财富")
             if ant_label is not None:
-                self._session.click(ant_label.cx, ant_label.cy)
+                # In Spotlight "最佳搜索结果", the icon sits directly above the label (same as Siri Suggestions)
+                tap_y = (
+                    max(40.0, ant_label.cy - (self._session.height * 0.042))
+                    if ant_label.cy < self._session.height * 0.45
+                    else ant_label.cy
+                )
+                self._trace(f"clicking Spotlight result 蚂蚁财富 at ({ant_label.cx:.1f}, {tap_y:.1f})")
+                self._session.click(ant_label.cx, tap_y)
             else:
                 self._session.press_key("return")
 
