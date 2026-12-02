@@ -10,7 +10,7 @@ PRESETS: dict[str, QuerySpec] = {
     "summary": QuerySpec(
         label="summary",
         prompt="用要点汇总我的总资产、昨日收益和累计收益",
-        input_ascii="zongzichan zuorishouyi leiji",
+        input_ascii="wodezongzichan he zuorishouyi",
     ),
     "holdings": QuerySpec(
         label="holdings",

@@ -588,6 +588,26 @@ class AntFortuneStateMachine:
         elif footer_item is not None:
             copy_y = footer_item.cy + (self._session.height * 0.0422)
 
+        # If the copy row sits too close to the bottom chip bar, swipe up slightly so it is fully clickable
+        if copy_y is not None and copy_y > self._session.height * 0.72:
+            self._trace(f"copy row near bottom (y={copy_y:.1f}); swiping up slightly to expose icon")
+            self._session.drag(
+                self._session.width * 0.50,
+                self._session.height * 0.65,
+                self._session.width * 0.50,
+                self._session.height * 0.42,
+            )
+            self._sleep(0.5)
+            _, refreshed = self._observe()
+            deep_item = refreshed.find_first(*_DEEP_ANALYSIS_MARKERS)
+            footer_item = refreshed.find_first(*_COMPLETION_FOOTER_MARKERS)
+            if deep_item is not None:
+                copy_y = deep_item.cy
+                ocr = refreshed
+            elif footer_item is not None:
+                copy_y = footer_item.cy + (self._session.height * 0.0422)
+                ocr = refreshed
+
         if copy_y is not None:
             copy_x = self._session.width * 0.175
             sentinel = f"__AFG_SENTINEL_{uuid.uuid4().hex}__"
