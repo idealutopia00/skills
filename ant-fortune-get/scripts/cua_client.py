@@ -17,8 +17,6 @@ from models import SkillError
 from vision_ocr import OcrItem, OcrResult
 
 IPHONE_MIRRORING_BUNDLE_ID = "com.apple.ScreenContinuity"
-PERSISTENT_DISPLAY_NAME = "Ant Fortune Offscreen"
-PERSISTENT_DISPLAY_SESSION = "ant-fortune-display"
 OcrFn = Callable[[Path], OcrResult]
 
 
@@ -540,7 +538,6 @@ class ImplicitSessionGuard:
 
         self._session_id = f"afg-{uuid.uuid4().hex[:8]}"
         self._display_id: int | None = None
-        self._owns_display = False
         self._pid: int | None = None
         self._window_id: int | None = None
         self._saved_clipboard: str | None = None
@@ -585,45 +582,6 @@ class ImplicitSessionGuard:
         except Exception:
             pass
 
-    def _find_reusable_virtual_display(self) -> tuple[int, float, float] | None:
-        try:
-            listed = self._driver.call(
-                "agent_display",
-                {"action": "list", "session": self._session_id},
-            )
-        except Exception:
-            return None
-        displays = list(listed.get("displays") or [])
-        if not displays:
-            return None
-
-        match: dict[str, Any] | None = None
-        for disp in displays:
-            if str(disp.get("name", "")) == PERSISTENT_DISPLAY_NAME and disp.get("display_id") is not None:
-                match = disp
-                break
-        if match is None:
-            for disp in displays:
-                if (
-                    disp.get("display_id") is not None
-                    and float(disp.get("width", 0.0)) >= 800.0
-                    and float(disp.get("height", 0.0)) >= 900.0
-                ):
-                    match = disp
-                    break
-        if match is None:
-            return None
-
-        did = int(match["display_id"])
-        origin_x = float(match.get("x", 0.0))
-        origin_y = float(match.get("y", 0.0))
-        if self._reposition_virtual_display:
-            for rect in _list_active_displays():
-                if rect.display_id == did:
-                    origin_x, origin_y = rect.x, rect.y
-                    break
-        return did, origin_x, origin_y
-
     def _create_virtual_display(self) -> tuple[float, float]:
         physical_before = _list_active_displays() if self._reposition_virtual_display else []
         virt_w, virt_h = 1440, 1440
@@ -634,7 +592,7 @@ class ImplicitSessionGuard:
                     "action": "create",
                     "width": virt_w,
                     "height": virt_h,
-                    "name": PERSISTENT_DISPLAY_NAME,
+                    "name": "Ant Fortune Offscreen",
                     "session": self._session_id,
                 },
             )
@@ -653,7 +611,6 @@ class ImplicitSessionGuard:
                 hint="Pass `--no-virtual-display` if you explicitly allow using a physical monitor.",
             )
         self._display_id = int(display_id)
-        self._owns_display = True
         origin_x = float(disp.get("x", 0.0))
         origin_y = float(disp.get("y", 0.0))
 
@@ -720,18 +677,7 @@ class ImplicitSessionGuard:
 
             virtual_origin: tuple[float, float] | None = None
             if self._use_virtual_display:
-                reusable = self._find_reusable_virtual_display()
-                if reusable is not None:
-                    did, ox, oy = reusable
-                    self._display_id = did
-                    self._owns_display = False
-                    virtual_origin = (ox + 120.0, oy + 60.0)
-                    self._trace(
-                        f"reusing persistent virtual display id={did} "
-                        f"origin=({ox:.0f}, {oy:.0f}) target=({virtual_origin[0]:.0f}, {virtual_origin[1]:.0f})"
-                    )
-                else:
-                    virtual_origin = self._create_virtual_display()
+                virtual_origin = self._create_virtual_display()
 
             launch_res = self._driver.call(
                 "launch_app",
@@ -870,7 +816,7 @@ class ImplicitSessionGuard:
         self._restore_clipboard()
         if not self._keep_session and self._pid is not None:
             self._graceful_quit_mirroring()
-        if self._owns_display and not self._keep_session and self._display_id is not None:
+        if not self._keep_session and self._display_id is not None:
             try:
                 self._driver.call(
                     "agent_display",
@@ -883,7 +829,6 @@ class ImplicitSessionGuard:
             except Exception:
                 pass
             self._display_id = None
-            self._owns_display = False
         if self._session_started:
             try:
                 self._driver.call("end_session", {"session": self._session_id})

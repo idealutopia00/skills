@@ -120,8 +120,16 @@ def detect_screen(ocr: OcrResult) -> ScreenState:
             return ScreenState.MA_XIAOCAI_FRESH
         return ScreenState.MA_XIAOCAI_CHAT
 
-    if any(key in full for key in ("复盘每日持仓", "盯市场", "当前点位适合入手")) or (
-        "基金" in full and "我的" in full and "自选" in full
+    bottom_tabs = sum(
+        1
+        for item in ocr.items
+        if item.cy > ocr.height * 0.88
+        and any(lbl in item.text for lbl in ("基金", "股票", "自选", "社区", "我的"))
+    )
+    if (
+        any(key in full for key in ("复盘每日持仓", "盯市场", "当前点位适合入手"))
+        or bottom_tabs >= 2
+        or ("基金" in full and "我的" in full and "自选" in full)
     ):
         return ScreenState.ANT_FORTUNE_HOME
 
@@ -219,6 +227,14 @@ class AntFortuneStateMachine:
                 )
             self._sleep(0.6)
 
+    def _go_home_screen(self) -> None:
+        for menu_path in (["显示", "主屏幕"], ["View", "Home Screen"]):
+            try:
+                self._session.invoke_menu(menu_path)
+                return
+            except Exception:
+                continue
+
     def _open_spotlight(self) -> None:
         for menu_path in (["显示", "聚焦"], ["View", "Spotlight"]):
             try:
@@ -230,6 +246,48 @@ class AntFortuneStateMachine:
             "ui_navigation_failed",
             "Could not invoke Spotlight menu in iPhone Mirroring.",
         )
+
+    def _is_ios_home_screen(self, ocr: OcrResult) -> bool:
+        return any(
+            "搜索" in item.text and (self._session.height * 0.78 < item.cy < self._session.height * 0.87)
+            for item in ocr.items
+        )
+
+    def _back_out_unknown_screen(self, ocr: OcrResult) -> tuple[ScreenState, OcrResult]:
+        """Safely back out of an unrecognized screen, returning to Home Screen if needed."""
+        state = detect_screen(ocr)
+        if self._is_ios_home_screen(ocr):
+            return state, ocr
+
+        for attempt in range(3):
+            if self._dismiss_known_modals(ocr):
+                state, ocr = self._observe()
+            else:
+                cancel_btn = ocr.find_first("取消", "关闭", "返回")
+                if cancel_btn is not None:
+                    self._trace(f"backing out via '{cancel_btn.text}' ({cancel_btn.cx:.1f}, {cancel_btn.cy:.1f})")
+                    self._session.click(cancel_btn.cx, cancel_btn.cy)
+                else:
+                    # Alternate top-left back chevron and top-right close icon
+                    bx = self._session.width * (0.085 if attempt % 2 == 0 else 0.89)
+                    by = self._session.height * 0.125
+                    self._trace(f"backing out of unknown screen via ({bx:.1f}, {by:.1f}) attempt={attempt + 1}")
+                    self._session.click(bx, by)
+                self._sleep(0.7)
+                state, ocr = self._observe()
+
+            if state in (
+                ScreenState.ANT_FORTUNE_HOME,
+                ScreenState.ANT_FORTUNE_SUBPAGE,
+                ScreenState.MA_XIAOCAI_FRESH,
+                ScreenState.MA_XIAOCAI_CHAT,
+            ) or self._is_ios_home_screen(ocr):
+                return state, ocr
+
+        self._trace("unknown screen persisted; returning to iOS Home Screen")
+        self._go_home_screen()
+        self._sleep(0.7)
+        return self._observe()
 
     def _dismiss_known_modals(self, ocr: OcrResult) -> bool:
         full = ocr.full_text()
@@ -252,52 +310,66 @@ class AntFortuneStateMachine:
         return False
 
     def _open_ant_fortune_via_spotlight(self) -> tuple[ScreenState, OcrResult]:
-        self._open_spotlight()
-        self._sleep(0.9)
-        _, ocr = self._observe()
-        ant_label = ocr.find_first("蚂蚁财富", "蚂蚁财", "蚁财富")
-        if ant_label is not None:
-            self._trace(f"clicking 蚂蚁财富 icon above ({ant_label.cx}, {ant_label.cy})")
-            self._session.click(ant_label.cx, max(40.0, ant_label.cy - (self._session.height * 0.042)))
-        else:
-            search_box = next(
-                (item for item in ocr.items if "搜索" in item.text and item.cy > self._session.height * 0.78),
-                None,
-            )
-            click_xy = (
-                (search_box.cx, search_box.cy)
-                if search_box is not None
-                else (self._session.width * 0.45, self._session.height * 0.90)
-            )
-            self._trace(f"focusing Spotlight search box at ({click_xy[0]:.1f}, {click_xy[1]:.1f}) and typing mayicaifu")
-            self._session.type_ascii_keys("mayicaifu", click_before=click_xy, press_return=False)
-            self._sleep(1.1)
+        for spotlight_round in range(2):
+            if spotlight_round > 0:
+                self._trace("retrying Ant Fortune launch from iOS Home Screen")
+                self._go_home_screen()
+                self._sleep(0.6)
+            self._open_spotlight()
+            self._sleep(0.9)
             _, ocr = self._observe()
-            ant_label = ocr.find_first("蚂蚁财富", "蚂蚁财", "蚁财富")
+            ant_label = ocr.find_first("蚂蚁财富", "蚂蚁财", "蚁财富") if spotlight_round == 0 else None
             if ant_label is not None:
-                # In Spotlight "最佳搜索结果", the icon sits directly above the label (same as Siri Suggestions)
-                tap_y = (
-                    max(40.0, ant_label.cy - (self._session.height * 0.042))
-                    if ant_label.cy < self._session.height * 0.45
-                    else ant_label.cy
-                )
-                self._trace(f"clicking Spotlight result 蚂蚁财富 at ({ant_label.cx:.1f}, {tap_y:.1f})")
-                self._session.click(ant_label.cx, tap_y)
+                self._trace(f"clicking 蚂蚁财富 icon above ({ant_label.cx}, {ant_label.cy})")
+                self._session.click(ant_label.cx, max(40.0, ant_label.cy - (self._session.height * 0.042)))
             else:
-                self._session.press_key("return")
+                search_box = next(
+                    (item for item in ocr.items if "搜索" in item.text and item.cy > self._session.height * 0.78),
+                    None,
+                )
+                click_xy = (
+                    (search_box.cx, search_box.cy)
+                    if search_box is not None
+                    else (self._session.width * 0.45, self._session.height * 0.90)
+                )
+                self._trace(f"focusing Spotlight search box at ({click_xy[0]:.1f}, {click_xy[1]:.1f}) and typing mayicaifu")
+                self._session.type_ascii_keys("mayicaifu", click_before=click_xy, press_return=False)
+                self._sleep(1.1)
+                _, ocr = self._observe()
+                ant_label = ocr.find_first("蚂蚁财富", "蚂蚁财", "蚁财富")
+                if ant_label is not None:
+                    # In Spotlight "最佳搜索结果", the icon sits directly above the label (same as Siri Suggestions)
+                    tap_y = (
+                        max(40.0, ant_label.cy - (self._session.height * 0.042))
+                        if ant_label.cy < self._session.height * 0.45
+                        else ant_label.cy
+                    )
+                    self._trace(f"clicking Spotlight result 蚂蚁财富 at ({ant_label.cx:.1f}, {tap_y:.1f})")
+                    self._session.click(ant_label.cx, tap_y)
+                else:
+                    self._session.press_key("return")
 
-        for _ in range(8):
-            self._sleep(0.8)
-            state, ocr = self._observe()
-            if self._dismiss_known_modals(ocr):
-                continue
-            if state in (
-                ScreenState.ANT_FORTUNE_HOME,
-                ScreenState.ANT_FORTUNE_SUBPAGE,
-                ScreenState.MA_XIAOCAI_FRESH,
-                ScreenState.MA_XIAOCAI_CHAT,
-            ):
-                return state, ocr
+            for _ in range(5):
+                self._sleep(0.8)
+                state, ocr = self._observe()
+                if self._dismiss_known_modals(ocr):
+                    continue
+                if state in (
+                    ScreenState.ANT_FORTUNE_HOME,
+                    ScreenState.ANT_FORTUNE_SUBPAGE,
+                    ScreenState.MA_XIAOCAI_FRESH,
+                    ScreenState.MA_XIAOCAI_CHAT,
+                ):
+                    return state, ocr
+            if state == ScreenState.OTHER and not self._is_ios_home_screen(ocr):
+                state, ocr = self._back_out_unknown_screen(ocr)
+                if state in (
+                    ScreenState.ANT_FORTUNE_HOME,
+                    ScreenState.ANT_FORTUNE_SUBPAGE,
+                    ScreenState.MA_XIAOCAI_FRESH,
+                    ScreenState.MA_XIAOCAI_CHAT,
+                ):
+                    return state, ocr
 
         raise SkillError(
             "app_not_found",
@@ -336,6 +408,24 @@ class AntFortuneStateMachine:
         if state == ScreenState.MA_XIAOCAI_FRESH:
             return self._settle_fresh_chat(ocr)
 
+        if state == ScreenState.MA_XIAOCAI_CHAT:
+            state, ocr = self._close_ma_xiaocai_chat(ocr)
+            if state == ScreenState.MA_XIAOCAI_FRESH:
+                return self._settle_fresh_chat(ocr)
+
+        if state == ScreenState.OTHER:
+            state, ocr = self._back_out_unknown_screen(ocr)
+            if state == ScreenState.MA_XIAOCAI_FRESH:
+                return self._settle_fresh_chat(ocr)
+            if state == ScreenState.OTHER or state == ScreenState.SPOTLIGHT:
+                state, ocr = self._open_ant_fortune_via_spotlight()
+                if state == ScreenState.MA_XIAOCAI_FRESH:
+                    return self._settle_fresh_chat(ocr)
+                if state == ScreenState.MA_XIAOCAI_CHAT:
+                    state, ocr = self._close_ma_xiaocai_chat(ocr)
+                    if state == ScreenState.MA_XIAOCAI_FRESH:
+                        return self._settle_fresh_chat(ocr)
+
         if state == ScreenState.ANT_FORTUNE_SUBPAGE:
             for attempt in range(3):
                 title_item = ocr.find_first("帮我盯", "帮我町", "持仓分析", "全部持仓")
@@ -354,12 +444,11 @@ class AntFortuneStateMachine:
                 ):
                     break
             if state == ScreenState.MA_XIAOCAI_FRESH:
-                return ocr
-
-        if state == ScreenState.MA_XIAOCAI_CHAT:
-            state, ocr = self._close_ma_xiaocai_chat(ocr)
-            if state == ScreenState.MA_XIAOCAI_FRESH:
-                return ocr
+                return self._settle_fresh_chat(ocr)
+            if state == ScreenState.MA_XIAOCAI_CHAT:
+                state, ocr = self._close_ma_xiaocai_chat(ocr)
+                if state == ScreenState.MA_XIAOCAI_FRESH:
+                    return self._settle_fresh_chat(ocr)
 
         for _ in range(2):
             if state != ScreenState.ANT_FORTUNE_HOME:
@@ -413,7 +502,7 @@ class AntFortuneStateMachine:
         )
 
     def _find_chat_input_draft(self, ocr: OcrResult) -> OcrItem | None:
-        """Locate the bottom-most non-placeholder draft line inside the chat input box."""
+        """Locate the bottom-most unsent ASCII Pinyin draft line inside the chat input box."""
         chips = ocr.find_first("AI 陪我选", "AI陪我选", "帮我盯", "持仓分析")
         disclaimer = ocr.find_first("部分内容由AI生成", "不构成投资建议")
         low_y = chips.cy + self._session.height * 0.025 if chips is not None else self._session.height * 0.87
@@ -428,6 +517,7 @@ class AntFortuneStateMachine:
             if low_y < item.cy < high_y
             and item.text.strip()
             and not any(ph in item.text for ph in ("输入", "按住", "说话"))
+            and sum(1 for ch in item.text if ch.isascii() and ch.islower()) >= 4
         ]
         if not matches:
             return None
@@ -442,21 +532,17 @@ class AntFortuneStateMachine:
         input_item = ocr.find_first("输入或按住说话", "输入文字")
         if input_item is not None and input_item.cy > self._session.height * 0.78:
             input_xy = (input_item.cx, input_item.cy)
-            is_already_focused = "输入文字" in input_item.text
-            send_y = input_item.cy if is_already_focused else min(
-                self._session.height * 0.955,
-                input_item.cy + self._session.height * 0.043,
-            )
+            send_y = input_item.cy
         else:
             draft = self._find_chat_input_draft(ocr)
             if draft is not None:
                 input_xy = (self._session.width * 0.72, draft.cy)
                 clear_backspaces = min(60, len(draft.text.strip()) + 12)
-                send_y = min(self._session.height * 0.955, draft.cy + self._session.height * 0.043)
+                send_y = draft.cy
                 self._trace(f"clearing stale draft ({clear_backspaces} backspaces) before typing")
             else:
                 input_xy = (self._session.width * 0.36, self._session.height * 0.907)
-                send_y = self._session.height * 0.948
+                send_y = self._session.height * 0.907
 
         send_focused_xy = (self._session.width * 0.884, send_y)
         self._trace(
@@ -554,6 +640,14 @@ class AntFortuneStateMachine:
 
             is_streaming = any(m in full for m in _STREAMING_MARKERS)
             has_analysis_done = "已完成分析" in full
+            if not has_analysis_done and not is_streaming and send_retries < 2:
+                unsent_draft = self._find_chat_input_draft(ocr)
+                if unsent_draft is not None:
+                    send_retries += 1
+                    self._trace(f"unsent prompt visible in input bar at y={unsent_draft.cy:.1f}; clicking send")
+                    self._session.click(self._session.width * 0.884, unsent_draft.cy)
+                    self._sleep(max(self._poll_interval_s, 0.7))
+                    continue
             if has_analysis_done and not saw_analysis_done:
                 saw_analysis_done = True
                 scroll_attempts = 0
